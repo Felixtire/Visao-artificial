@@ -1,0 +1,31 @@
+[project]
+name = "oculos-assistivos-mvp"
+version = "0.1.0"
+description = "MVP de óculos assistivos com percepção espacial 3D e IA conversacional por voz"
+requires-python = ">=3.11"
+dependencies = [
+    "opencv-python==4.10.0.84",
+    "numpy==1.26.4",
+    "psutil==5.9.8",
+    "pytest==8.2.0",
+    "ultralytics==8.3.4",
+    "matplotlib<3.10",
+    "pandas<3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "black==24.4.2",
+    "flake8==7.1.1",
+    "mypy==1.9.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["src/oculos_assistivos/tests", "scripts"]
+python_files = "test_*.py"
+python_classes = "Test*"
+python_functions = "test_*"

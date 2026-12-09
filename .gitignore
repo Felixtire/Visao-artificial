@@ -1,0 +1,36 @@
+# Ambientes virtuais
+.venv/
+venv/
+env/
+
+# Bytecode e caches Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Empacotamento e build
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Testes e linters
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Logs e dados gerados em execução
+data/logs/
+
+# Pesos de modelos
+*.pt
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+
+# Artefatos de execução / detecção (pesados — não commitar)
+runs/
+*.avi
+*.mp4
