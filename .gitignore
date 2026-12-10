@@ -23,8 +23,9 @@ htmlcov/
 # Logs e dados gerados em execução
 data/logs/
 
-# Pesos de modelos
+# Pesos de modelos e saídas Ultralytics
 *.pt
+runs/
 
 # Sistema operacional
 .DS_Store

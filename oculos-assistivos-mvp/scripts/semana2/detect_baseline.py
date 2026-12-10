@@ -16,6 +16,8 @@ import numpy as np
 import torch
 from ultralytics import YOLO
 
+from oculos_assistivos.capture import require_camera_permission
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -27,8 +29,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         type=str,
-        default="yolov8n.pt",
-        help="Modelo YOLO (default: yolov8n.pt)",
+        default="yolo11n.pt",
+        help="Modelo YOLO (default: yolo11n.pt)",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Dispositivo de inferência: auto, cpu, cuda ou 0 (default: auto)",
     )
     parser.add_argument(
         "--conf",
@@ -58,12 +66,19 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    require_camera_permission(
+        "Detecção YOLO na câmera (detect_baseline)",
+        f"Câmera: {args.camera} | Modelo: {args.model} | Confiança: {args.conf} | Duração: {args.duration}s",
+    )
     os.makedirs(args.log_dir, exist_ok=True)
 
-    # Carrega modelo YOLO (usa CUDA se disponível, senão CPU)
+    # Carrega modelo YOLO (usa CUDA se disponível quando device=auto)
     try:
         model = YOLO(args.model)
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if args.device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        else:
+            device = args.device
         model.to(device)
         print(f"YOLO rodando em: {device}", flush=True)
     except Exception as exc:
@@ -96,6 +111,8 @@ def main() -> int:
     fps_count = 0
     dropped = 0
     fps_instante = 0.0
+    fps_samples: list[float] = []
+    inf_ms_samples: list[float] = []
 
     try:
         with open(log_path, "w", newline="", encoding="utf-8") as f:
@@ -183,6 +200,8 @@ def main() -> int:
                     last_fps_time = now
                 else:
                     fps_instante = fps_count / max(elapsed_fps, 0.001)
+                fps_samples.append(fps_instante)
+                inf_ms_samples.append((t_inf1 - t_inf0) * 1000.0)
 
                 if not args.no_display:
                     cv2.putText(
@@ -211,8 +230,11 @@ def main() -> int:
         if not args.no_display:
             cv2.destroyAllWindows()
         total_time = time.perf_counter() - start_time
+        avg_fps = sum(fps_samples) / len(fps_samples) if fps_samples else 0.0
+        avg_inf_ms = sum(inf_ms_samples) / len(inf_ms_samples) if inf_ms_samples else 0.0
         print(
-            f"Concluído. Frames: {frame_id}, Dropped: {dropped}, Tempo: {total_time:.1f}s"
+            f"Concluído. Frames: {frame_id}, Dropped: {dropped}, Tempo: {total_time:.1f}s | "
+            f"FPS médio: {avg_fps:.2f} | Inferência média: {avg_inf_ms:.1f}ms"
         )
         print(f"Log salvo em: {log_path}")
 

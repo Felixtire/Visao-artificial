@@ -13,6 +13,8 @@ import time
 
 import cv2
 
+from oculos_assistivos.capture import require_camera_permission
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Baseline de captura de câmera")
@@ -44,6 +46,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    require_camera_permission(
+        "Captura de câmera (capture_baseline)",
+        f"Câmera: {args.camera} | FPS alvo: {args.fps} | Duração: {args.duration}s",
+    )
     os.makedirs(args.log_dir, exist_ok=True)
 
     cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
@@ -56,6 +62,8 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+
+    cap.set(cv2.CAP_PROP_FPS, args.fps)
 
     timestamp_file = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     log_path = os.path.join(args.log_dir, f"capture_{timestamp_file}.csv")
@@ -82,11 +90,11 @@ def main() -> int:
             )
 
             while True:
-                loop_start = time.perf_counter()
                 ret, frame = cap.read()
                 if not ret:
                     dropped += 1
                     print("Frame dropado", file=sys.stderr)
+                    time.sleep(0.01)
                     if (
                         args.duration > 0
                         and (time.perf_counter() - start_time) > args.duration
@@ -95,8 +103,6 @@ def main() -> int:
                     continue
 
                 capture_ts = time.perf_counter()
-                display_ts = capture_ts
-                latency_ms = (display_ts - capture_ts) * 1000.0
 
                 fps_count += 1
                 now = time.perf_counter()
@@ -107,6 +113,25 @@ def main() -> int:
                     last_fps_time = now
                 else:
                     fps_instante = fps_count / max(elapsed_fps, 0.001)
+
+                should_stop = False
+                if not args.no_display:
+                    overlay = frame.copy()
+                    cv2.putText(
+                        overlay,
+                        f"FPS: {fps_instante:.1f} | Frame: {frame_id}",
+                        (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.7,
+                        (0, 255, 0),
+                        2,
+                    )
+                    cv2.imshow("Baseline Captura", overlay)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        should_stop = True
+
+                display_ts = time.perf_counter()
+                latency_ms = (display_ts - capture_ts) * 1000.0
 
                 writer.writerow(
                     [
@@ -120,22 +145,7 @@ def main() -> int:
                 )
                 frame_id += 1
 
-                if not args.no_display:
-                    overlay = frame.copy()
-                    cv2.putText(
-                        overlay,
-                        f"FPS: {fps_instante:.1f} | Lat: {latency_ms:.1f}ms | Frame: {frame_id}",
-                        (10, 30),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7,
-                        (0, 255, 0),
-                        2,
-                    )
-                    cv2.imshow("Baseline Captura", overlay)
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
-                        break
-
-                if (
+                if should_stop or (
                     args.duration > 0
                     and (time.perf_counter() - start_time) > args.duration
                 ):

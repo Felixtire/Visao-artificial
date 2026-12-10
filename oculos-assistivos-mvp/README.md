@@ -64,11 +64,12 @@ python -c "import torch; print('PyTorch', torch.__version__, 'CUDA:', torch.cuda
 
 ### Executar captura e detecção ao vivo (padrão do projeto)
 
-> **Regra obrigatória:** sempre que usar a câmera, a visualização ao vivo (`show=True` / janela OpenCV) deve ser aberta para acompanhar o que está sendo capturado.
+> **Regra obrigatória:** sempre que usar a câmera ou `yolo predict`, um pop-up de permissão é exibido para liberar a execução, e a visualização ao vivo (`show=True` / janela OpenCV) deve ser aberta para acompanhar o que está sendo capturado.
 
 ```bash
-# Comando padrão do projeto (detecção YOLO ao vivo com janela)
-yolo predict model=yolo11n.pt source=0 show=True device=cpu
+# Comando padrão do projeto (com pop-up de permissão + detecção YOLO ao vivo)
+python scripts/semana2/yolo_predict_guarded.py
+# (executa: yolo predict model=yolo11n.pt source=0 show=True device=cpu)
 
 # Captura de linha de base por 60 segundos na câmera índice 0 (com janela)
 python scripts/semana1/capture_baseline.py --camera 0 --fps 15 --duration 60
@@ -141,6 +142,43 @@ Salvo em `data/logs/detect_YYYYMMDD_HHMMSS.csv` com colunas:
 - [ ] FPS de processamento ≥ 7 (com overlay) ou ≥ 15 (inferência pura, sem overlay)
 - [ ] Detecções visíveis com classes e confiança
 
-## Semana 3 — Profundidade (próxima)
+## Semana 3 — Profundidade monocular
 
-Integração de modelo de profundidade monocular (ex: Depth Anything, MiDaS) para gerar mapa de profundidade por frame.
+### Script
+
+`scripts/semana3/depth_baseline.py` — estimativa de profundidade com MiDaS sobre o stream da câmera. Gera mapa de profundidade por frame, normaliza para visualização (colormap Inferno) e mede tempo de inferência. Salva log em CSV.
+
+### Execução
+
+```bash
+# Profundidade por 60s, modelo MiDaS Small (leve, RTX 4050)
+python scripts/semana3/depth_baseline.py --camera 0 --model MiDaS_small --duration 60
+
+# Sem janela de exibição (headless)
+python scripts/semana3/depth_baseline.py --camera 0 --no-display --duration 60
+
+# Modelo maior (DPT híbrido, mais preciso, mais lento)
+python scripts/semana3/depth_baseline.py --camera 0 --model dpt_hybrid --duration 60
+```
+
+### Log de profundidade
+
+Salvo em `data/logs/depth_YYYYMMDD_HHMMSS.csv` com colunas:
+`frame_id, timestamp, inferencia_ms, depth_min, depth_max, depth_mean`
+
+### Resultados esperados (RTX 4050 + CUDA, após warmup)
+
+- MiDaS v21 Small: ~30–60 ms/inferência (~15–25 FPS com overlay)
+- DPT Hybrid: ~80–150 ms/inferência (~6–10 FPS com overlay)
+
+### Critérios de aceitação Semana 3
+
+- [ ] `import torch` e `torch.hub.load("intel-isl/MiDaS", ...)` funcionam
+- [ ] Modelo MiDaS carrega e infere na câmera
+- [ ] Log CSV de profundidade gerado com todas as colunas
+- [ ] Mapa de profundidade visualizado (frame original + mapa colorido lado a lado)
+- [ ] Inferência média ≤ 100 ms (modelo small)
+
+## Semana 4 — Mapa 2.5D e alertas (próxima)
+
+Conversão do mapa de profundidade em nuvem de pontos 2.5D simples, detecção de obstáculos próximos e geração de alertas espaciais.

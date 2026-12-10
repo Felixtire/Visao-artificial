@@ -5,6 +5,7 @@ de métricas (FPS, latência, VRAM, CPU) salvo em JSON.
 """
 
 import argparse
+import csv
 import datetime
 import json
 import os
@@ -55,12 +56,41 @@ def get_cpu_percent() -> float | None:
     return None
 
 
+def summarize_capture_csv(csv_path: str) -> dict:
+    """Calcula métricas de FPS, latência e frames dropados a partir do CSV."""
+    latencies: list[float] = []
+    fps_values: list[float] = []
+    dropped = 0
+    with open(csv_path, "r", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            latencies.append(float(row["latencia_ms"]))
+            fps_values.append(float(row["fps_instante"]))
+            dropped = int(row["dropped"])
+
+    if not latencies:
+        return {"frames_captured": 0, "dropped_frames": dropped}
+
+    sorted_lat = sorted(latencies)
+    p95_idx = min(int(0.95 * len(sorted_lat)), len(sorted_lat) - 1)
+    return {
+        "frames_captured": len(latencies),
+        "dropped_frames": dropped,
+        "fps_avg": round(sum(fps_values) / len(fps_values), 2),
+        "fps_min": round(min(fps_values), 2),
+        "fps_max": round(max(fps_values), 2),
+        "latency_avg_ms": round(sum(latencies) / len(latencies), 3),
+        "latency_p95_ms": round(sorted_lat[p95_idx], 3),
+        "latency_max_ms": round(max(latencies), 3),
+    }
+
+
 def main() -> int:
     args = parse_args()
     os.makedirs(args.log_dir, exist_ok=True)
+    existing_csvs = set(os.listdir(args.log_dir))
 
     script_path = os.path.join(
-        "scripts", "semana1", "capture_baseline.py"
+        os.path.dirname(os.path.abspath(__file__)), "capture_baseline.py"
     )
     cmd = [
         sys.executable,
@@ -85,6 +115,14 @@ def main() -> int:
         print(result.stderr, file=sys.stderr)
         return result.returncode
 
+    new_csvs = sorted(
+        f for f in set(os.listdir(args.log_dir)) - existing_csvs if f.endswith(".csv")
+    )
+    csv_stats: dict = {}
+    csv_path = os.path.join(args.log_dir, new_csvs[-1]) if new_csvs else None
+    if csv_path:
+        csv_stats = summarize_capture_csv(csv_path)
+
     timestamp_file = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
     summary = {
@@ -92,8 +130,11 @@ def main() -> int:
         "target_duration_s": args.duration,
         "camera": args.camera,
         "target_fps": args.fps,
+        "cuda_available": bool(torch is not None and torch.cuda.is_available()),
         "vram_mb": round(get_vram_mb(), 2) if get_vram_mb() is not None else None,
         "cpu_percent": get_cpu_percent(),
+        "csv_path": csv_path,
+        **csv_stats,
         "log_dir": args.log_dir,
         "timestamp": timestamp_file,
     }
