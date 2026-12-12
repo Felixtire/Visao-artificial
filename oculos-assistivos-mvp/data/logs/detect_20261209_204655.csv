@@ -1,0 +1,2 @@
+frame_id,timestamp,class_id,class_name,confidence,x1,y1,x2,y2
+0,1434750.210760,0,person,0.7696,70.0,13.6,638.7,478.5

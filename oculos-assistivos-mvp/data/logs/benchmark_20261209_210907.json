@@ -1,0 +1,20 @@
+{
+  "benchmark_duration_s": 17.092,
+  "target_duration_s": 5,
+  "camera": 0,
+  "target_fps": 15,
+  "cuda_available": true,
+  "vram_mb": 0.0,
+  "cpu_percent": 44.1,
+  "csv_path": "oculos-assistivos-mvp\\data\\logs\\capture_20261209_210902.csv",
+  "frames_captured": 147,
+  "dropped_frames": 0,
+  "fps_avg": 28.9,
+  "fps_min": 8.8,
+  "fps_max": 32.6,
+  "latency_avg_ms": 2.83,
+  "latency_p95_ms": 2.593,
+  "latency_max_ms": 101.305,
+  "log_dir": "oculos-assistivos-mvp\\data\\logs",
+  "timestamp": "20261209_210907"
+}

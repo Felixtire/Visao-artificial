@@ -1,0 +1,10 @@
+{
+  "benchmark_duration_s": 22.729,
+  "target_duration_s": 20,
+  "camera": 0,
+  "target_fps": 15,
+  "vram_mb": 0.0,
+  "cpu_percent": 36.4,
+  "log_dir": "data/logs",
+  "timestamp": "20261209_200459"
+}

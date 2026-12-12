@@ -173,12 +173,20 @@ Salvo em `data/logs/depth_YYYYMMDD_HHMMSS.csv` com colunas:
 
 ### Critérios de aceitação Semana 3
 
-- [ ] `import torch` e `torch.hub.load("intel-isl/MiDaS", ...)` funcionam
-- [ ] Modelo MiDaS carrega e infere na câmera
-- [ ] Log CSV de profundidade gerado com todas as colunas
-- [ ] Mapa de profundidade visualizado (frame original + mapa colorido lado a lado)
-- [ ] Inferência média ≤ 100 ms (modelo small)
+- [x] `import torch` e `torch.hub.load("intel-isl/MiDaS", ...)` funcionam
+- [x] Modelo MiDaS carrega e infere na câmera
+- [x] Log CSV de profundidade gerado com todas as colunas
+- [x] Mapa de profundidade visualizado (frame original + mapa colorido lado a lado)
+- [x] Inferência média ≤ 100 ms (modelo small)
 
+### Validação (2026-12-10)
+
+- Execução ao vivo: `python scripts/semana3/depth_baseline.py --camera 0 --model MiDaS_small --duration 60`
+  - Gerou `data/logs/depth_20261210_190109.csv`: 878 frames em 60.7s, inferência média 56.0 ms (min 24.9, max 382.6), timestamps monotonicamente crescentes.
+- `pytest`: 21 testes passam (incluindo 2 novos testes de log de profundidade: colunas e valores válidos).
+- Validação offline (entrada sintética, sem câmera): média 58.8 ms — confirma que o ≤100 ms não é artefato da câmera.
+
+> Nota: uma execução anterior (`depth_20261209_212638.csv`) mediu 170.6 ms média (33 frames, CPU-related). A re-execução em CUDA desta sessão atende ao critério.
 ## Semana 4 — Mapa 2.5D e alertas (próxima)
 
 Conversão do mapa de profundidade em nuvem de pontos 2.5D simples, detecção de obstáculos próximos e geração de alertas espaciais.
