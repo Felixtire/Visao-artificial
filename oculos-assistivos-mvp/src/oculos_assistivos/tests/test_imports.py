@@ -1,7 +1,7 @@
 """Regression: verify all core dependencies import cleanly."""
 import importlib
 
-MODULES = ["cv2", "numpy", "torch", "ultralytics", "psutil", "pytest"]
+MODULES = ["cv2", "numpy", "torch", "ultralytics", "psutil", "pytest", "oculos_assistivos.spatial"]
 
 
 def test_core_dependencies_import():

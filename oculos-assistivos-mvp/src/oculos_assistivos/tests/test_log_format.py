@@ -32,6 +32,30 @@ DEPTH_COLUMNS = [
     "depth_max",
     "depth_mean",
 ]
+ALERT_COLUMNS = [
+    "frame_id",
+    "timestamp",
+    "track_id",
+    "severity",
+    "class_name",
+    "zone",
+    "distance_m",
+    "distance_is_metric",
+    "message",
+]
+EVENT_COLUMNS = [
+    "frame_id",
+    "timestamp",
+    "type",
+    "class_name",
+    "confidence",
+    "zone",
+    "distance_m",
+    "distance_is_metric",
+    "severity",
+    "track_id",
+    "approaching",
+]
 
 
 def _first_row(path: pathlib.Path) -> list[str]:
@@ -55,6 +79,27 @@ def test_depth_logs_have_expected_columns():
     for path in sorted(LOG_DIR.glob("depth_*.csv")):
         columns = _first_row(path)
         assert columns == DEPTH_COLUMNS, f"{path.name}: unexpected columns {columns}"
+
+
+def test_alert_logs_have_expected_columns():
+    for path in sorted(LOG_DIR.glob("alertas_*.csv")):
+        columns = _first_row(path)
+        assert columns == ALERT_COLUMNS, f"{path.name}: unexpected columns {columns}"
+
+
+def test_event_logs_have_expected_columns():
+    for path in sorted(LOG_DIR.glob("eventos_*.csv")):
+        columns = _first_row(path)
+        assert columns == EVENT_COLUMNS, f"{path.name}: unexpected columns {columns}"
+
+
+def test_alert_logs_have_valid_severity_and_zone():
+    for path in sorted(LOG_DIR.glob("alertas_*.csv")):
+        with open(path, newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        for i, r in enumerate(rows):
+            assert r["severity"] in {"info", "warning", "critical"}, f"{path.name}:{i}"
+            assert r["zone"] in {"left", "center", "right"}, f"{path.name}:{i}"
 
 
 def test_depth_logs_have_valid_values():

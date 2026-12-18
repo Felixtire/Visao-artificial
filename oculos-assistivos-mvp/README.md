@@ -17,22 +17,21 @@ oculos-assistivos-mvp/
 ├── src/
 │   └── oculos_assistivos/
 │       ├── __init__.py
-│       ├── capture/        # câmera, FPS, latência (semana 1)
-│       ├── vision/         # detecção YOLO (semana 2+)
-│       ├── spatial/        # profundidade, mapa 2.5D (semana 3+)
-│       ├── voice/          # agente de voz (semana 6+)
-│       ├── api/            # FastAPI/WebSocket (orquestração)
+│       ├── capture/        # câmera, FPS, latência, permissão (semana 1)
+│       ├── spatial/        # profundidade→obstáculos, tracking, alertas, mapa 2.5D (semana 4)
 │       └── tests/          # testes por camada
+│   (vision/voice/api ainda não existem — ver nota abaixo)
 ├── scripts/
-│   ├── semana1/
-│   │   ├── capture_baseline.py
-│   │   └── benchmark_fps.py
-│   └── semana2/
-│       └── detect_baseline.py   # detecção YOLO em tempo real
+│   ├── semana1/            # capture_baseline, benchmark_fps
+│   ├── semana2/            # detect_baseline, yolo_predict_guarded, yolo_midas_juntos
+│   ├── semana3/            # depth_baseline
+│   └── semana4/            # mapa_25d
 ├── data/
 │   └── logs/               # CSVs/JSONs de métricas
-└── docs/
+└── monitoramento/          # snapshot e relatório de falhas
 ```
+
+> Nota: `vision/`, `voice/` e `api/` ainda não existem como pacotes — detecção e voz vivem em `scripts/` por enquanto. Ver `monitoramento/relatorio_falhas_correcoes.md`.
 
 ## Semana 1 — Ambiente e linha de base de câmera
 
@@ -183,10 +182,48 @@ Salvo em `data/logs/depth_YYYYMMDD_HHMMSS.csv` com colunas:
 
 - Execução ao vivo: `python scripts/semana3/depth_baseline.py --camera 0 --model MiDaS_small --duration 60`
   - Gerou `data/logs/depth_20261210_190109.csv`: 878 frames em 60.7s, inferência média 56.0 ms (min 24.9, max 382.6), timestamps monotonicamente crescentes.
-- `pytest`: 21 testes passam (incluindo 2 novos testes de log de profundidade: colunas e valores válidos).
+- `pytest`: 21 testes passavam naquele momento (suíte atual: 60 passed, 1 skipped).
 - Validação offline (entrada sintética, sem câmera): média 58.8 ms — confirma que o ≤100 ms não é artefato da câmera.
 
 > Nota: uma execução anterior (`depth_20261209_212638.csv`) mediu 170.6 ms média (33 frames, CPU-related). A re-execução em CUDA desta sessão atende ao critério.
-## Semana 4 — Mapa 2.5D e alertas (próxima)
+## Semana 4 — Mapa 2.5D e alertas
 
-Conversão do mapa de profundidade em nuvem de pontos 2.5D simples, detecção de obstáculos próximos e geração de alertas espaciais.
+### Pacote `oculos_assistivos.spatial`
+
+- `events.py` — `SpatialEvent`: contrato de evento (timestamp, source, type, class_name, confidence, zone, distance_m, severity, track_id).
+- `obstacles.py` — converte detecção + mapa MiDaS em observação posicionada (`left|center|right`, profundidade relativa ou métrica via `DepthCalibrator`).
+- `tracker.py` — rastreamento por IoU com IDs estáveis, expiração por `max_misses` e flag `approaching`.
+- `alerts.py` — regras de severidade (`warning` ≤ 2.5 m / proximidade ≥ 0.45; `critical` ≤ 1.0 m / ≥ 0.75), cooldown por `(track_id, severity)`, mensagens em pt-BR.
+- `map2d5.py` — grade de ocupação local 12×12 (6 m × 6 m), `nearest_in_zone()` e resumo textual.
+- `pipeline.py` — `SpatialPipeline.process_frame(...)`: detecções + profundidade → eventos, alertas e mapa. Usado tanto no modo ao vivo quanto no sintético.
+
+### Script
+
+`scripts/semana4/mapa_25d.py` — YOLO + MiDaS no mesmo frame, overlay lado a lado, alertas em CSV (`alertas_*.csv`) e todos os eventos em `eventos_*.csv`.
+
+```bash
+# Ao vivo (pop-up de permissão obrigatório)
+python scripts/semana4/mapa_25d.py --camera 0 --duration 60
+
+# Calibração métrica opcional (objeto a distância conhecida)
+python scripts/semana4/mapa_25d.py --camera 0 --calibrate-distance 2.0 --calibrate-raw 400
+
+# Sem TTS (só log)
+python scripts/semana4/mapa_25d.py --camera 0 --no-speech
+
+# Validação offline, sem câmera nem pop-up (cena sintética: pessoa aproximando-se)
+python scripts/semana4/mapa_25d.py --synthetic --synthetic-frames 60 --no-speech
+```
+
+### Limitações conhecidas
+
+- MiDaS entrega profundidade **relativa**; sem `--calibrate-distance` os valores em metros são apenas ordem de grandeza (`distance_is_metric=0` no CSV) e a severidade usa a proximidade normalizada 0..1.
+- Não é SLAM: o mapa é um snapshot por frame, sem memória de posições no mundo.
+- TTS via `pyttsx3` (fallback: PowerShell `System.Speech`); falha silenciosa se indisponível.
+- Alerta por voz exige áudio; ambiente sem alto-falante deve usar `--no-speech`.
+
+### Validação (2026-12-12)
+
+- `python scripts/semana4/mapa_25d.py --synthetic --synthetic-frames 60 --no-speech`: pessoa sintética aproximando-se gera `warning` em ~2.4 m (frame 8) e `critical` em ~1.0 m (frame 36); cooldown suprime repetições; log em `data/logs/alertas_*.csv` e `eventos_*.csv`.
+- `pytest`: **60 passed, 1 skipped** (12 testes novos cobrindo tracker, calibrador, severidade, cooldown de alertas, mapa e pipeline sintético).
+- `benchmark_fps.py` agora marca `status=incomplete` quando nenhum CSV de captura é gerado (falha do pop-up/câmera deixa de gravar benchmark “válido” vazio).

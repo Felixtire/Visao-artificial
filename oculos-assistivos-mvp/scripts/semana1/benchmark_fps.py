@@ -125,8 +125,25 @@ def main() -> int:
 
     timestamp_file = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
+    if not csv_path:
+        summary_status = "incomplete"
+        print(
+            "ERRO: nenhum CSV de captura foi gerado; benchmark sem métricas. "
+            "Verifique permissão de câmera/pop-up.",
+            file=sys.stderr,
+        )
+    elif csv_stats.get("frames_captured", 0) == 0:
+        summary_status = "incomplete"
+        print(
+            f"AVISO: {os.path.basename(csv_path)} não contém frames capturados.",
+            file=sys.stderr,
+        )
+    else:
+        summary_status = "ok"
+
     summary = {
         "benchmark_duration_s": round(end - start, 3),
+        "status": summary_status,
         "target_duration_s": args.duration,
         "camera": args.camera,
         "target_fps": args.fps,
