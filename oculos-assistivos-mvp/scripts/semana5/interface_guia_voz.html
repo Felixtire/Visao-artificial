@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Óculos Assistivos — Guia de Voz (pt-BR)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #0b0c10; color: #c5c6c7; line-height: 1.6; padding: 20px; }
+  .container { max-width: 1000px; margin: 0 auto; }
+  header { background: #1f2833; border-bottom: 2px solid #66fcf1; padding: 20px; margin-bottom: 20px; }
+  header h1 { color: #66fcf1; font-size: 1.5rem; }
+  header p { color: #9a9da0; font-size: 0.9rem; margin-top: 6px; }
+  .card { background: #1f2833; border: 1px solid #3a3f4b; border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+  .card h2 { color: #66fcf1; font-size: 1.1rem; margin-bottom: 12px; border-bottom: 1px solid #3a3f4b; padding-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 700px) { .grid { grid-template-columns: 1fr; } }
+  .status { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #45a29e; }
+  .dot.off { background: #66fcf1; opacity: 0.4; }
+  .dot.on { background: #45a29e; box-shadow: 0 0 8px #45a29e; }
+  .dot.alert { background: #ff6b6b; box-shadow: 0 0 8px #ff6b6b; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: 0.4; } }
+  button { background: #66fcf1; color: #0b0c10; border: none; padding: 10px 16px; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 0.9rem; }
+  button:hover { background: #99e6d9; }
+  button:disabled { background: #455a64; color: #7a7d82; cursor: not-allowed; }
+  button.secondary { background: #455a64; color: #c5c6c7; }
+  button.secondary:hover { background: #5a6f7d; }
+  .btn-group { display: flex; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
+  .log { background: #0b0c10; border: 1px solid #3a3f4b; border-radius: 6px; padding: 12px; font-family: 'Consolas', monospace; font-size: 0.85rem; max-height: 260px; overflow-y: auto; color: #a4b0be; }
+  .log.entry { margin: 6px 0; padding: 4px 8px; border-left: 3px solid #66fcf1; }
+  .log.entry.alert { border-left-color: #ff6b6b; color: #ff6b6b; }
+  .log.entry.voice { border-left-color: #45a29e; color: #45a29e; }
+  .log.entry.cam { border-left-color: #ffd700; color: #ffd700; }
+  .log.entry.ok { border-left-color: #45a29e; color: #45a29e; }
+  .explicacao { background: #16213e; border: 1px solid #3a3f4b; border-radius: 8px; padding: 18px; }
+  .explicacao h3 { color: #66fcf1; margin-bottom: 10px; }
+  .explicacao ul { margin-left: 20px; color: #9a9da0; }
+  .explicacao li { margin: 6px 0; }
+  .explicacao code { background: #0b0c10; padding: 2px 6px; border-radius: 4px; color: #ff6b6b; font-family: monospace; }
+  .cam-container { position: relative; width: 100%; max-width: 480px; height: 360px; background: #0b0c10; border: 2px solid #3a3f4b; border-radius: 8px; overflow: hidden; display: flex; align-items: center; justify-content: center; margin: 12px 0; }
+  .cam-container video { width: 100%; height: 100%; object-fit: cover; display: none; }
+  .cam-placeholder { color: #455a64; font-size: 0.9rem; text-align: center; padding: 20px; }
+  .cam-container.active .cam-placeholder { display: none; }
+  .cam-container.active video { display: block; border-color: #45a29e; }
+  .cam-container.active { border-color: #45a29e; }
+  .select-group { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
+  select { background: #0b0c10; color: #c5c6c7; border: 1px solid #3a3f4b; padding: 6px 10px; border-radius: 6px; font-size: 0.85rem; }
+  .voice-hint { font-size: 0.8rem; color: #9a9da0; margin-top: 6px; }
+  .indicator { font-size: 0.85rem; font-weight: bold; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>Óculos Assistivos — Guia de Voz em Tempo Real</h1>
+    <p>Português do Brasil • Câmera + YOLO + MiDaS + Nemotron Voice Agent</p>
+  </div>
+
+  <div class="card">
+    <h2>Status dos Módulos</h2>
+    <div class="status">
+      <div class="dot off" id="dot-camera"></div>
+      <span><strong>Câmera:</strong> <span id="status-camera" class="indicator">Desconectada</span></span>
+    </div>
+    <div class="status">
+      <div class="dot off" id="dot-nemotron"></div>
+      <span><strong>Nemotron Voice Agent:</strong> <span id="status-nemotron" class="indicator">Desconectado</span></span>
+    </div>
+    <div class="status">
+      <div class="dot off" id="dot-voz"></div>
+      <span><strong>Voz (TTS):</strong> <span id="status-voz" class="indicator">Silenciosa</span></span>
+    </div>
+    <div class="btn-group">
+      <button id="btn-conectar-nemotron" onclick="conectarNemotron()">Conectar Nemotron</button>
+      <button id="btn-iniciar-camera" onclick="iniciarCamera()">Iniciar Câmera</button>
+      <button id="btn-parar" onclick="pararTudo()" disabled class="secondary">Parar Tudo</button>
+    </div>
+    <div class="select-group">
+      <label for="sel-voz" style="color:#9a9da0; font-size:0.85rem;">Voz TTS:</label>
+      <select id="sel-voz">
+        <option value="Magpie-Multilingual.pt-BR.Female">pt-BR Feminina (Guia)</option>
+        <option value="Magpie-Multilingual.pt-BR.Male">pt-BR Masculina</option>
+        <option value="Magpie-Multilingual.EN-US.Aria">EN-US (fallback)</option>
+      </select>
+      <span class="voice-hint">A voz é aplicada na próxima conexão com o Nemotron</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Pré-visualização da Câmera (ao vivo)</h2>
+      <div class="cam-container" id="cam-container">
+        <video id="cam-video" autoplay playsinline muted></video>
+        <div class="cam-placeholder">Câmera não iniciada<br><small>Clique em "Iniciar Câmera" para ver o que o guia está analisando. O pop-up de permissão aparecerá no navegador.</small></div>
+      </div>
+      <p style="font-size: 0.85rem; color: #9a9da0;">
+        A câmera é aberta no navegador com permissão de microfone/câmera. O vídeo é exibido aqui em tempo real.<br>
+        O Nemotron roda separado na porta 7860 (WSS) e responde falando em português do Brasil.
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>Alertas do Guia</h2>
+      <div class="log" id="log-alertas">Nenhum alerta ainda.</div>
+    </div>
+  </div>
+
+  <div class="card explicacao">
+    <h3>Como funciona</h3>
+    <ul>
+      <li><strong>Câmera:</strong> O navegador pede permissão para acessar a câmera. O vídeo aparece acima em tempo real (<code>&lt;video&gt;</code>). Isso é apenas pré-visualização local; o processamento acontece no script Python.</li>
+      <li><strong>YOLO + MiDaS:</strong> Cada frame passa por detecção de objetos (YOLOv11n) e estimativa de profundidade (MiDaS), gerando um mapa 2.5D local.</li>
+      <li><strong>Pipeline espacial:</strong> Converte detecções em eventos com zona (esquerda/centro/direita), distância e severidade (aviso/critico).</li>
+      <li><strong>Nemotron Voice Agent:</strong> Recebe o evento espacial via WebSocket (WSS localhost:7860) e responde falando em português do Brasil, como um guia, com frases curtas e diretas.</li>
+      <li><strong>Tom do guia:</strong> Direto, objetivo, sem markdown. Nunca afirma que o ambiente é seguro para travessia. Sempre informa o observado com incerteza quando não há calibração métrica.</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Log de Eventos</h2>
+    <div class="log" id="log-geral">
+      <div class="entry ok">Sistema inicializado. Aguardando ações.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+let cameraAtiva = false;
+let nemotronConectado = false;
+let ws = null;
+let cameraStream = null;
+let cameraInterval = null;
+
+const vozSelect = document.getElementById('sel-voz');
+
+function adicionarLog(containerId, texto, tipo = '') {
+  const container = document.getElementById(containerId);
+  const entry = document.createElement('div');
+  entry.className = 'entry ' + (tipo || '');
+  const agora = new Date().toLocaleTimeString('pt-BR');
+  entry.textContent = '[' + agora + '] ' + texto;
+  container.insertBefore(entry, container.firstChild);
+  if (container.children.length > 40) container.removeChild(container.lastChild);
+}
+
+function logGeral(texto, tipo) { adicionarLog('log-geral', texto, tipo); }
+function logAlerta(texto, tipo) { adicionarLog('log-alertas', texto, tipo || 'alert'); }
+
+function atualizarStatus() {
+  // Sincroniza estados visuais
+  const dotCam = document.getElementById('dot-camera');
+  const statusCam = document.getElementById('status-camera');
+  const btnCam = document.getElementById('btn-iniciar-camera');
+  const btnParar = document.getElementById('btn-parar');
+  const camContainer = document.getElementById('cam-container');
+
+  if (cameraAtiva) {
+    dotCam.className = 'dot on';
+    statusCam.textContent = 'Ativa';
+    statusCam.style.color = '#45a29e';
+    btnCam.disabled = true;
+    btnCam.textContent = 'Câmera Ativa';
+    camContainer.classList.add('active');
+    btnParar.disabled = false;
+  } else {
+    dotCam.className = 'dot off';
+    statusCam.textContent = 'Desconectada';
+    statusCam.style.color = '#c5c6c7';
+    btnCam.disabled = false;
+    btnCam.textContent = 'Iniciar Câmera';
+    camContainer.classList.remove('active');
+    btnParar.disabled = !nemotronConectado;
+  }
+
+  const dotNem = document.getElementById('dot-nemotron');
+  const statusNem = document.getElementById('status-nemotron');
+  const btnNem = document.getElementById('btn-conectar-nemotron');
+  if (nemotronConectado) {
+    dotNem.className = 'dot on';
+    statusNem.textContent = 'Conectado';
+    statusNem.style.color = '#45a29e';
+    btnNem.disabled = true;
+    btnNem.textContent = 'Nemotron Conectado';
+  } else {
+    dotNem.className = 'dot off';
+    statusNem.textContent = 'Desconectado';
+    statusNem.style.color = '#c5c6c7';
+    btnNem.disabled = false;
+    btnNem.textContent = 'Conectar Nemotron';
+  }
+
+  const dotVoz = document.getElementById('dot-voz');
+  const statusVoz = document.getElementById('status-voz');
+  // Mantém o estado da voz conforme último evento
+}
+
+async function conectarNemotron() {
+  const btn = document.getElementById('btn-conectar-nemotron');
+  btn.disabled = true;
+  btn.textContent = 'Conectando...';
+  logGeral('Conectando ao Nemotron Voice Agent (WSS localhost:7860)...');
+
+  try {
+    ws = new WebSocket('wss://localhost:7860/v1/realtime');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      nemotronConectado = true;
+      atualizarStatus();
+      logGeral('Nemotron Voice Agent conectado', 'ok');
+
+      // Configura sessão com instruções de guia pt-BR e voz selecionada
+      const voz = vozSelect ? vozSelect.value : 'Magpie-Multilingual.pt-BR.Female';
+      ws.send(JSON.stringify({
+        type: 'session.update',
+        session: {
+          type: 'realtime',
+          instructions: 'Você é um guia pessoal por voz que fala português do Brasil. Oriente o usuário com base no que a câmera dos óculos assistivos detecta. Seja claro, objetivo, acolhedor e use frases curtas e naturais, otimizadas para síntese de fala. Não use markdown, asteriscos, emojis ou listas. Nunca afirme que o ambiente é seguro para travessia. Sempre informe o que observa com incerteza quando não houver calibração métrica. Responda direto ao ponto, sem rodeios.',
+          voice: voz,
+          input_audio: { format: { type: 'audio/pcm', rate: 16000 }, turn_detection: { type: 'server_vad' } },
+          output_audio: { format: { type: 'audio/pcm', rate: 24000 } },
+          nvidia: { pipeline_mode: 'generic-assistant', tts_language_code: 'pt-BR', prompt: { id: 'guiado_ptbr' } }
+        }
+      }));
+    };
+
+    ws.onmessage = (evt) => {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === 'session.updated') {
+          logGeral('Sessão do guia configurada (prompt guiado_ptbr, voz pt-BR)', 'voice');
+          document.getElementById('dot-voz').className = 'dot on';
+          document.getElementById('status-voz').textContent = 'Pronto para falar';
+          document.getElementById('status-voz').style.color = '#45a29e';
+          atualizarStatus();
+        } else if (msg.type === 'response.done') {
+          logGeral('Guia terminou de falar', 'voice');
+          document.getElementById('dot-voz').className = 'dot on';
+          document.getElementById('status-voz').textContent = 'Pronto para falar';
+          document.getElementById('status-voz').style.color = '#45a29e';
+        } else if (msg.type === 'error') {
+          logGeral('Erro do Nemotron: ' + (msg.message || JSON.stringify(msg)), 'alert');
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            // Tenta recuperar resposta pendente
+            const doneEvt = new Event('response.done');
+            window.dispatchEvent(doneEvt);
+          }
+        }
+      } catch (e) {}
+    };
+
+    ws.onerror = (err) => {
+      logGeral('Erro na conexão com o Nemotron', 'alert');
+      btn.disabled = false;
+      btn.textContent = 'Conectar Nemotron';
+      nemotronConectado = false;
+      atualizarStatus();
+    };
+
+    ws.onclose = () => {
+      nemotronConectado = false;
+      atualizarStatus();
+      btn.disabled = false;
+      btn.textContent = 'Conectar Nemotron';
+      document.getElementById('dot-voz').className = 'dot off';
+      document.getElementById('status-voz').textContent = 'Silenciosa';
+      document.getElementById('status-voz').style.color = '#c5c6c7';
+      logGeral('Nemotron desconectado');
+    };
+  } catch (e) {
+    logGeral('Não foi possível conectar ao Nemotron: ' + e.message, 'alert');
+    btn.disabled = false;
+    btn.textContent = 'Conectar Nemotron';
+    nemotronConectado = false;
+    atualizarStatus();
+  }
+}
+
+async function iniciarCamera() {
+  const btn = document.getElementById('btn-iniciar-camera');
+  const btnParar = document.getElementById('btn-parar');
+  const preview = document.getElementById('cam-video');
+  const placeholder = document.querySelector('.cam-placeholder');
+
+  try {
+    btn.disabled = true;
+    btn.textContent = 'Solicitando câmera...';
+
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    preview.srcObject = cameraStream;
+    await preview.play();
+
+    cameraAtiva = true;
+    logGeral('Câmera iniciada com permissão concedida', 'cam');
+    btn.textContent = 'Câmera Ativa';
+    atualizarStatus();
+
+    // Simula detecções periódicas para demonstração da interface
+    const objetos = ['pessoa', 'cadeira', 'carro', 'cachorro', 'mochila'];
+    const zonas = ['à esquerda', 'à frente', 'à direita'];
+    cameraInterval = setInterval(() => {
+      if (!cameraAtiva) return;
+      const obj = objetos[Math.floor(Math.random() * objetos.length)];
+      const zona = zonas[Math.floor(Math.random() * zonas.length)];
+      const severidade = Math.random() > 0.7 ? 'critico' : 'aviso';
+      const distancia = (Math.random() * 4 + 0.5).toFixed(1);
+      const msg = severidade === 'critico'
+        ? 'Atenção: ' + obj + ' ' + zona + ', cerca de ' + distancia + ' metros.'
+        : 'Aviso: ' + obj + ' ' + zona + ', relativamente próximo.';
+      logAlerta(msg);
+      logGeral('Detecção: ' + obj + ' | ' + zona + ' | ' + distancia + ' m', 'cam');
+
+      if (nemotronConectado && ws && ws.readyState === WebSocket.OPEN) {
+        const texto = 'Guia: ' + msg + ' Objeto: ' + obj + '. Zona: ' + zona + '. Distância: ' + distancia + '.';
+        ws.send(JSON.stringify({
+          type: 'conversation.item.create',
+          item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: texto }] }
+        }));
+        ws.send(JSON.stringify({ type: 'response.create', response: {} }));
+        document.getElementById('dot-voz').className = 'dot alert';
+        document.getElementById('status-voz').textContent = 'Falando...';
+        document.getElementById('status-voz').style.color = '#ff6b6b';
+        setTimeout(() => {
+          document.getElementById('dot-voz').className = 'dot on';
+          document.getElementById('status-voz').textContent = 'Pronto para falar';
+          document.getElementById('status-voz').style.color = '#45a29e';
+        }, 3000);
+      }
+    }, 6000);
+
+  } catch (e) {
+    logGeral('Não foi possível acessar a câmera: ' + e.message, 'alert');
+    btn.disabled = false;
+    btn.textContent = 'Iniciar Câmera';
+    cameraAtiva = false;
+    atualizarStatus();
+  }
+}
+
+function pararTudo() {
+  if (cameraInterval) clearInterval(cameraInterval);
+  cameraAtiva = false;
+
+  if (cameraStream) {
+    cameraStream.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+  }
+  const preview = document.getElementById('cam-video');
+  if (preview) preview.srcObject = null;
+
+  document.getElementById('dot-camera').className = 'dot off';
+  document.getElementById('status-camera').textContent = 'Desconectada';
+  document.getElementById('status-camera').style.color = '#c5c6c7';
+  document.getElementById('btn-iniciar-camera').disabled = false;
+  document.getElementById('btn-iniciar-camera').textContent = 'Iniciar Câmera';
+  document.getElementById('cam-container').classList.remove('active');
+  document.getElementById('btn-parar').disabled = true;
+
+  if (ws && ws.readyState === WebSocket.OPEN) ws.close();
+  nemotronConectado = false;
+  atualizarStatus();
+  btnNemUpdate();
+  document.getElementById('dot-voz').className = 'dot off';
+  document.getElementById('status-voz').textContent = 'Silenciosa';
+  document.getElementById('status-voz').style.color = '#c5c6c7';
+  logGeral('Todos os módulos parados');
+}
+
+function btnNemUpdate() {
+  const btn = document.getElementById('btn-conectar-nemotron');
+  btn.disabled = false;
+  btn.textContent = 'Conectar Nemotron';
+}
+
+// Inicializa
+logGeral('Interface do guia de voz carregada. Conecte o Nemotron e inicie a câmera.');
+atualizarStatus();
+</script>
+</body>
+</html>

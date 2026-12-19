@@ -227,3 +227,20 @@ python scripts/semana4/mapa_25d.py --synthetic --synthetic-frames 60 --no-speech
 - `python scripts/semana4/mapa_25d.py --synthetic --synthetic-frames 60 --no-speech`: pessoa sintética aproximando-se gera `warning` em ~2.4 m (frame 8) e `critical` em ~1.0 m (frame 36); cooldown suprime repetições; log em `data/logs/alertas_*.csv` e `eventos_*.csv`.
 - `pytest`: **60 passed, 1 skipped** (12 testes novos cobrindo tracker, calibrador, severidade, cooldown de alertas, mapa e pipeline sintético).
 - `benchmark_fps.py` agora marca `status=incomplete` quando nenhum CSV de captura é gerado (falha do pop-up/câmera deixa de gravar benchmark “válido” vazio).
+
+## Semana 5 — Guia de voz em tempo real (Nemotron + YOLOE + VLM local + ASR local)
+
+### Como executar
+
+1. Suba o Nemotron Voice Agent (container Docker na porta 7860, prompt `guiado_ptbr`).
+2. Na raiz do projeto: `.venv\Scripts\python.exe -X utf8 scripts/semana5/back_end_guia.py`
+3. Abra `scripts/semana5/centro_comando.html` no navegador.
+4. Clique em **Iniciar Câmera** (aceite o pop-up de permissão), **Conectar Nemotron** e ative o microfone contínuo.
+
+### Novidades desta etapa
+
+- **Detecção aberta:** YOLOE-26s-seg (`yoloe_classes_oculos.npz` na raiz) com vocabulário de 41 classes; fallback `yolo11m.pt`.
+- **Detalhes visuais sob demanda:** `src/oculos_assistivos/voice/vlm_visual.py` consulta o VLM local `lfm3-vl:2b` no Ollama (`OCULOS_VLM_NUM_GPU=0` → CPU) apenas em perguntas visuais, acrescentando o bloco de descrição ao contexto enviado ao Nemotron.
+- **Orientação aproximada de caminho:** o back-end monta `Orientação aproximada de caminho pela câmera` com objetos por direção (esquerda/frente/direita) e qual lado parece ter mais espaço (MiDaS + detecções). O guia nunca afirma que o caminho está livre ou seguro; responde em linguagem aproximada e recomenda bengala/cão-guia.
+- **Microfone contínuo com reconhecimento local:** o navegador envia PCM16 16 kHz pelo WebSocket `/ws/mic`; o back-end transcreve com `faster-whisper` (`small`, CUDA, `int8_float16`, fallback CPU) em pt-BR, com prompt de domínio. Configurável por `OCULOS_ASR_MODEL`, `OCULOS_ASR_DEVICE` e `OCULOS_ASR_COMPUTE`. O `/ws` e o Agentic Voice permanecem inalterados.
+- **Análise de profundidade 3D/movimento:** ver `monitoramento/analise_profundidade_3d_movimento.md` (viabilidade de RealSense/OAK-D, SLAM e plano em fases).
