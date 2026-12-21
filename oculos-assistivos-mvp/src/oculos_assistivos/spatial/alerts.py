@@ -119,6 +119,23 @@ def zone_pt(zone: str) -> str:
     return _ZONE_PT.get(zone, zone)
 
 
+def proximidade_relativa_pt(rel_proximity: float) -> str:
+    """Termo qualitativo honesto para proximidade sem escala métrica.
+
+    Profundidade monocular relativa é normalizada por frame: os limiares
+    indicam ordem aparente dentro da cena, não metros nem risco. Por isso os
+    termos evitam "muito perto" e deixam claro que é uma aparência aproximada.
+    """
+    prox = float(rel_proximity)
+    if prox >= 0.75:
+        return "aparentemente mais perto"
+    if prox >= 0.45:
+        return "aparentemente perto"
+    if prox >= 0.2:
+        return "a uma distância intermediária"
+    return "mais ao fundo"
+
+
 def severity_for(distance_m: float, rel_proximity: float, distance_is_metric: bool) -> str | None:
     """Classifica severidade. Retorna None se fora de alcance de alerta."""
     if distance_is_metric:
@@ -143,7 +160,7 @@ def build_message(class_name: str, zone: str, severity: str, distance_m: float, 
         prefix = "Aviso"
     if is_metric:
         return f"{prefix}: {obj} {onde}, cerca de {distance_m:.1f} metro(s)."
-    return f"{prefix}: {obj} {onde}, relativamente próximo."
+    return f"{prefix}: {obj} {onde}, aparentemente perto (estimativa aproximada)."
 
 
 class AlertEngine:

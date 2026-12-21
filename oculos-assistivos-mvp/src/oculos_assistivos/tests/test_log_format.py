@@ -84,12 +84,16 @@ def test_depth_logs_have_expected_columns():
 def test_alert_logs_have_expected_columns():
     for path in sorted(LOG_DIR.glob("alertas_*.csv")):
         columns = _first_row(path)
+        if not columns:
+            continue  # arquivo vazio (sem cabeçalho ainda) — nada a validar
         assert columns == ALERT_COLUMNS, f"{path.name}: unexpected columns {columns}"
 
 
 def test_event_logs_have_expected_columns():
     for path in sorted(LOG_DIR.glob("eventos_*.csv")):
         columns = _first_row(path)
+        if not columns:
+            continue  # arquivo vazio (sem cabeçalho ainda) — nada a validar
         assert columns == EVENT_COLUMNS, f"{path.name}: unexpected columns {columns}"
 
 

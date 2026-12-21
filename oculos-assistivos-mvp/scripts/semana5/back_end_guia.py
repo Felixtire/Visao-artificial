@@ -3,9 +3,9 @@
 Servidor FastAPI que roda localmente no host Windows e:
 
 1. Abre a câmera com pop-up de permissão e janela ao vivo (regras GEMINI.md)
-2. Roda YOLOE (detecção aberta) + MiDaS internamente (detecção + profundidade)
-   e, sob demanda em perguntas visuais, consulta um VLM local (Ollama) para
-   detalhes como cores, roupas e textos
+2. Roda YOLOE (detecção aberta) + fonte de profundidade local (Depth Anything
+   V2 Small, com fallback MiDaS) e, sob demanda em perguntas visuais, consulta
+   um VLM local (Ollama) para detalhes como cores, roupas e textos
 3. Gera eventos espaciais (mapa 2.5D + alertas) e registra os alertas em log
 4. Usa o Nemotron Voice Agent (WSS localhost:7860) como guia falado em pt-BR:
    o agente fala quando o usuário pede (apresentação, microfone ou texto);
@@ -21,10 +21,10 @@ Servidor FastAPI que roda localmente no host Windows e:
    - POST /apresentacao  — pedir ao guia a apresentação inicial
    - GET  /alertas       — alertas recentes
    - GET  /logs          — logs do sistema
-   - POST /configurar-camera — iniciar câmera + YOLO + MiDaS
+   - POST /configurar-camera — iniciar câmera + YOLO + profundidade
    - POST /parar-camera  — parar câmera
    - WS   /ws            — áudio/transcrições/eventos do guia em tempo real
-   - WS   /ws/mic        — microfone do navegador (PCM16 16 kHz) transcrito localmente com faster-whisper (pt-BR)
+   - WS   /ws/mic        — microfone do navegador (PCM16 16 kHz) com supressão de ruído/foco na voz, VAD Silero e faster-whisper local (pt-BR)
 
 Execução:
     python scripts/semana5/back_end_guia.py
@@ -57,16 +57,45 @@ from pydantic import BaseModel
 import uvicorn
 
 from oculos_assistivos.capture import require_camera_permission
+from oculos_assistivos.depth import (
+    CameraIntrinsics,
+    DepthFrame,
+    MotionAnalyzer,
+    TemporalDepthFilter,
+    analisar_geometria,
+    converter_para_metrico,
+    criar_depth_source,
+    estimar_escala_relativa,
+    resolver_nome_modelo,
+)
 from oculos_assistivos.spatial import (
     AlertConfig,
     DepthCalibrator,
     Detection,
     SpatialPipeline,
+    descrever_caminho,
+    ocupacao_zonas_caminho,
+    proximidade_pt,
 )
 from oculos_assistivos.spatial.alerts import class_pt, zone_pt
 from oculos_assistivos.voice.asr_local import TranscritorLocal
 from oculos_assistivos.voice.nemotron_agente import NemotronAgenteVoz
 from oculos_assistivos.voice.vlm_visual import VLMVisual
+from oculos_assistivos.agregados import (
+    DetectorVAD,
+    LeitorOCR,
+    SupressorRuido,
+    SuavizadorDeteccoes,
+    avaliar_qualidade,
+    descrever_qualidade_pt,
+    status_agregados,
+)
+from oculos_assistivos.agregados.config import (
+    denoise_ativo,
+    ocr_ativo,
+    smooth_ativo,
+    vad_ativo,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -123,6 +152,7 @@ def executar_async(coro, timeout_s: float = 20.0):
 class Estado:
     def __init__(self) -> None:
         self.camera_ativa = False
+        self.camera_fonte: int | str | None = None
         self.nemotron_conectado = False
         self.voz_falando = False
         self.captura_thread: Optional[threading.Thread] = None
@@ -138,8 +168,16 @@ class Estado:
         self.descricao_camera: Optional[str] = None
         self.orientacao_caminho: Optional[str] = None
         self.camera_frame_ts: float = 0.0
+        self.depth_status: dict = {}
+        self.motion_status: dict = {}
+        self.depth_visual: Optional[np.ndarray] = None
         self.vlm = VLMVisual()
         self.asr = TranscritorLocal()
+        self.ocr = LeitorOCR()
+        self.vad = DetectorVAD()
+        self.denoiser = SupressorRuido()
+        self.qualidade_status = None
+        self.vad_prewarm_iniciado = False
         self.ws_clients: set[asyncio.Queue] = set()
 
 estado = Estado()
@@ -179,20 +217,29 @@ def adicionar_alerta(mensagem: str) -> None:
 
 
 # Memória temporal das detecções: evita que objetos reconhecidos em alguns
-# frames (ex.: cadeira) sumam da descrição por oscilação do YOLO.
-DETECAO_TTL_S = 3.0
-DETECAO_MIN_HITS = 2
+# frames (ex.: cadeira) sumam da descrição por oscilação do YOLO, mas exige
+# mais confirmações e expira rápido para não manter objetos-fantasma.
+DETECAO_TTL_S = 1.5
+DETECAO_MIN_HITS = 3
 MAX_OBJETOS_DESCRICAO = 6
 
 
 def _atualizar_memoria_deteccoes(
-    memoria: dict, obstaculos, frame_id: int, agora: float
+    memoria: dict,
+    obstaculos,
+    frame_id: int,
+    agora: float,
+    *,
+    ttl_s: float = DETECAO_TTL_S,
+    min_hits: int = DETECAO_MIN_HITS,
 ) -> list:
     """Registra as detecções do frame e devolve os objetos estáveis recentes.
 
     A memória é indexada pela classe do objeto e guarda a ocorrência mais
     próxima vista recentemente; assim detecções duplicadas da mesma classe
-    não repetem o nome na descrição.
+    não repetem o nome na descrição. A observação guardada é sempre a mais
+    recente (posição/proximidade atuais), e o objeto só entra na descrição
+    depois de `min_hits` frames distintos e desaparece após `ttl_s`.
     """
     for o in obstaculos:
         chave = o.class_name
@@ -206,32 +253,38 @@ def _atualizar_memoria_deteccoes(
                 "last_frame": frame_id,
             }
             continue
-        atual = reg["obs"]
-        if (o.distance_m, -o.confidence) < (atual.distance_m, -atual.confidence):
-            reg["obs"] = o
         reg["last_seen"] = agora
-        if reg["last_frame"] != frame_id:
-            reg["hits"] += 1
+        if reg["last_frame"] == frame_id:
+            # Mesma classe repetida no frame: mantém a detecção mais próxima.
+            atual = reg["obs"]
+            if (o.distance_m, -o.confidence) < (atual.distance_m, -atual.confidence):
+                reg["obs"] = o
+        else:
+            # Frame novo: substitui pela observação atual (zona/proximidade frescas).
+            reg["obs"] = o
             reg["last_frame"] = frame_id
+            reg["hits"] += 1
 
-    # Descarta objetos que não são vistos há mais de DETECAO_TTL_S
+    # Descarta objetos que não são vistos há mais de ttl_s
     for chave in list(memoria):
-        if agora - memoria[chave]["last_seen"] > DETECAO_TTL_S:
+        if agora - memoria[chave]["last_seen"] > ttl_s:
             del memoria[chave]
 
     return [
         reg["obs"]
         for reg in memoria.values()
-        if reg["hits"] >= DETECAO_MIN_HITS
-        and (agora - reg["last_seen"]) <= DETECAO_TTL_S
+        if reg["hits"] >= min_hits
+        and (agora - reg["last_seen"]) <= ttl_s
     ]
 
 
 def _descrever_cena(obstaculos) -> str:
     """Monta uma frase curta em pt-BR com os objetos vistos pela câmera.
 
-    Ordena do mais próximo para o mais distante e usa vocabulário falado
-    (tradução de classes, zonas e proximidade relativa/metros).
+    Ordena do aparentemente mais perto para o mais ao fundo e usa vocabulário
+    falado (tradução de classes, zonas e proximidade relativa/metros). O
+    detector não observa cores, roupas nem textos; isso é declarado no contexto
+    montado por `_montar_texto_com_contexto`.
     """
     if not obstaculos:
         return "Câmera ativa. Nenhum objeto reconhecido neste instante."
@@ -242,130 +295,149 @@ def _descrever_cena(obstaculos) -> str:
         zona = zone_pt(o.zone)
         partes.append(f"{nome} {zona}, {_proximidade_pt(o)}")
     return (
-        "Câmera ativa. Objetos detectados, do mais próximo para o mais distante: "
+        "Câmera ativa. Objetos detectados (detecção automática aproximada, do "
+        "aparentemente mais perto para o mais ao fundo): "
         + "; ".join(partes)
         + "."
     )
 
 
 def _proximidade_pt(o) -> str:
-    """Descreve a proximidade de um obstáculo sem inventar metros sem calibração."""
-    if o.distance_is_metric:
-        return f"a cerca de {o.distance_m:.1f} metros"
-    if o.rel_proximity >= 0.75:
-        return "muito perto"
-    if o.rel_proximity >= 0.45:
-        return "relativamente perto"
-    if o.rel_proximity >= 0.2:
-        return "a uma distância média"
-    return "mais ao fundo"
-
-
-_ZONAS_CAMINHO = ("left", "center", "right")
-_ZONA_CAMINHO_PT = {"left": "à esquerda", "center": "à frente", "right": "à direita"}
+    """Descreve a proximidade de um obstáculo sem inventar metros sem escala."""
+    return proximidade_pt(o)
 
 
 def _ocupacao_zonas_caminho(
-    depth_map: np.ndarray, obstaculos
+    depth_ref, obstaculos
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Estima o quanto cada terço do quadro (esq./frente/dir.) parece ocupado.
+    """Heurística de ocupação por terço do quadro (delegada a spatial.guidance)."""
+    return ocupacao_zonas_caminho(depth_ref, obstaculos)
 
-    Retorna (ocupacao_normalizada, profundidade_inversa_bruta):
-    - normalizada 0..1: 0 = área ao fundo, 1 = algo muito próximo; serve para
-      verificar se a direção escolhida tem folga absoluta e comparar com o
-      detector (um objeto relativamente perto eleva a ocupação da zona).
-    - bruta (maior = mais perto): serve para medir a separação relativa entre
-      as zonas, sem a compressão do min-max do quadro.
 
-    MiDaS devolve profundidade inversa relativa (maior = mais perto). A faixa
-    central (35% a 80% da altura) evita teto e chão imediato. É uma pista
-    aproximada: não há escala métrica nem garantia sobre obstáculos não
-    detectados.
+def _descrever_caminho(depth_ref, obstaculos, geometria=None) -> str:
+    """Orientação aproximada de caminho (delegada a spatial.guidance).
+
+    Aceita `DepthFrame` (relativo ou métrico) ou mapa legado; nunca afirma que
+    o caminho está desimpedido e sempre encerra com a frase de segurança.
     """
-    h, w = depth_map.shape[:2]
-    y0 = int(h * 0.35)
-    y1 = max(int(h * 0.80), y0 + 1)
-    banda = depth_map[y0:y1, :].astype(np.float32)
-    lo, hi = np.percentile(banda, [10, 90])
-    norm = np.clip((banda - lo) / max(float(hi - lo), 1e-6), 0.0, 1.0)
-    terco = max(1, w // 3)
-    recortes = {
-        "left": (banda[:, :terco], norm[:, :terco]),
-        "center": (banda[:, terco:2 * terco], norm[:, terco:2 * terco]),
-        "right": (banda[:, 2 * terco:], norm[:, 2 * terco:]),
-    }
-    ocupacao = {
-        z: float(np.percentile(rec_n, 75))
-        for z, (_, rec_n) in recortes.items()
-        if rec_n.size
-    }
-    bruta = {
-        z: float(np.percentile(rec_b, 75))
-        for z, (rec_b, _) in recortes.items()
-        if rec_b.size
-    }
-    # Objeto detectado relativamente perto também conta como ocupação da zona.
-    for o in obstaculos:
-        z = getattr(o, "zone", None)
-        if z in ocupacao and o.rel_proximity >= 0.45:
-            ocupacao[z] = max(ocupacao[z], float(o.rel_proximity))
-    return ocupacao, bruta
+    return descrever_caminho(depth_ref, obstaculos, geometria=geometria)
 
 
-def _descrever_caminho(depth_map: np.ndarray, obstaculos) -> str:
-    """Monta a orientação aproximada de caminho (esq./frente/dir.) para o guia.
-
-    Nunca afirma que o caminho está livre ou seguro: apenas indica onde há
-    objetos conhecidos e qual direção parece ter mais espaço na câmera.
-    """
-    por_zona: dict[str, list] = {z: [] for z in _ZONAS_CAMINHO}
-    for o in obstaculos:
-        if o.zone in por_zona:
-            por_zona[o.zone].append(o)
-
-    partes_obs = []
-    for z in _ZONAS_CAMINHO:
-        if por_zona[z]:
-            mais_perto = min(por_zona[z], key=lambda o: o.distance_m)
-            partes_obs.append(
-                f"{_ZONA_CAMINHO_PT[z]} há {class_pt(mais_perto.class_name)} "
-                f"({_proximidade_pt(mais_perto)})"
+def _resumo_profundidade_movimento_contexto() -> list[str]:
+    """Linhas curtas de profundidade/geometria/movimento para o contexto do guia."""
+    linhas: list[str] = []
+    depth = estado.depth_status or {}
+    if depth:
+        modelo = depth.get("modelo", "modelo local")
+        if depth.get("is_metric"):
+            linhas.append(
+                "Profundidade: estimativa métrica aproximada ativa "
+                f"(modelo {modelo}; distâncias em metros aproximados, não exatas)."
             )
         else:
-            partes_obs.append(f"{_ZONA_CAMINHO_PT[z]} nenhum objeto identificado")
+            linhas.append(
+                "Profundidade: estimativa relativa aproximada ativa "
+                f"(modelo {modelo}; sem metros exatos)."
+            )
+        geo = depth.get("geometry")
+        if isinstance(geo, dict):
+            partes = []
+            if geo.get("floor_detectado"):
+                altura = geo.get("camera_height_m")
+                if isinstance(altura, (int, float)):
+                    partes.append(
+                        f"chão detectado (altura de câmera estimada ~{altura:.1f} m)"
+                    )
+                else:
+                    partes.append("chão detectado")
+            else:
+                partes.append("chão não detectado (altura de câmera assumida)")
+            degrau = geo.get("degrau") or {}
+            if isinstance(degrau, dict) and degrau.get("detectado"):
+                try:
+                    dist_deg = float(degrau.get("distancia_m", 0.0))
+                except (TypeError, ValueError):
+                    dist_deg = 0.0
+                partes.append(
+                    f"possível degrau/desnível experimental a ~{dist_deg:.1f} m"
+                )
+            linhas.append("Geometria 3D aproximada: " + "; ".join(partes) + ".")
+    mov = estado.motion_status or {}
+    if mov:
+        if mov.get("approaching"):
+            detalhe = []
+            vel = mov.get("approach_speed_mps")
+            if isinstance(vel, (int, float)):
+                detalhe.append(f"velocidade de aproximação ~{float(vel):.2f} m/s")
+            elif isinstance(mov.get("approach_rate_rel_s"), (int, float)):
+                detalhe.append("variação relativa de proximidade detectada")
+            linhas.append(
+                "Movimento pela câmera: aproximação detectada"
+                + (f" ({'; '.join(detalhe)})" if detalhe else "")
+                + " — pista aproximada, não é certeza."
+            )
+        else:
+            linhas.append(
+                "Movimento pela câmera: sem indício de aproximação no momento."
+            )
+    return linhas
 
-    frase = "Objetos por direção: " + "; ".join(partes_obs) + "."
-    bloqueadas = {
-        o.zone for o in obstaculos
-        if o.zone in _ZONAS_CAMINHO and o.rel_proximity >= 0.45
-    }
+
+def _resolver_depth_every(valor) -> int:
+    """Intervalo de inferência de profundidade (1 = todo frame)."""
+    bruto = valor if valor is not None else os.environ.get("OCULOS_DEPTH_EVERY", "1")
     try:
-        ocupacao, bruta = _ocupacao_zonas_caminho(depth_map, obstaculos)
-    except Exception:
-        ocupacao, bruta = {}, {}
-    candidatas = [z for z in _ZONAS_CAMINHO if z in ocupacao and z not in bloqueadas]
-    if len(ocupacao) == 3 and candidatas:
-        # Entre as direções sem obstáculo detectado perto, escolhe a que tem
-        # menor ocupação; exige folga absoluta e separação relativa clara.
-        melhor = min(candidatas, key=lambda z: ocupacao[z])
-        outras = [z for z in _ZONAS_CAMINHO if z != melhor]
-        segunda = min(outras, key=lambda z: ocupacao[z])
-        razao = bruta[segunda] / max(bruta[melhor], 1e-6)
-        pior = max(_ZONAS_CAMINHO, key=lambda z: ocupacao[z])
-        if ocupacao[melhor] <= 0.65 and razao >= 1.20:
-            frase += (
-                f" A câmera indica mais espaço aparente {_ZONA_CAMINHO_PT[melhor]}"
-                f" (região mais ocupada: {_ZONA_CAMINHO_PT[pior]})."
-            )
-        else:
-            frase += " A câmera não mostra uma direção claramente mais livre."
-    else:
-        frase += " A câmera não mostra uma direção claramente mais livre."
-    frase += (
-        " Orientação aproximada: a câmera não vê todo o chão e não garante que o "
-        "caminho esteja livre."
+        n = int(bruto)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(6, n))
+
+
+def _resolver_fov_camera(valor) -> float:
+    """FOV horizontal em graus (config explícita ou OCULOS_CAMERA_FOV_H)."""
+    bruto = (
+        valor
+        if valor is not None
+        else os.environ.get("OCULOS_CAMERA_FOV_H", "65.0")
     )
-    return frase
+    try:
+        fov = float(bruto)
+    except (TypeError, ValueError):
+        fov = 65.0
+    return fov if 10.0 <= fov < 170.0 else 65.0
+
+
+def _autoescala_habilitada(valor: bool) -> bool:
+    if valor:
+        return True
+    env = os.environ.get("OCULOS_AUTOESCALA_RELATIVA", "").strip().lower()
+    return env in ("1", "true", "sim", "yes", "on")
+
+
+def _gerar_visual_profundidade(
+    depth_frame: DepthFrame, largura: int = 320, altura: int = 240
+) -> np.ndarray:
+    """Mini-mapa colorido de profundidade (claro/quente = perto, escuro = longe)."""
+    rel = np.clip(np.asarray(depth_frame.depth_rel, dtype=np.float32), 0.0, 1.0)
+    perto = (1.0 - rel) * 255.0
+    pequeno = cv2.resize(perto, (int(largura), int(altura)), interpolation=cv2.INTER_AREA)
+    cor = cv2.applyColorMap(
+        np.clip(pequeno, 0.0, 255.0).astype(np.uint8), cv2.COLORMAP_INFERNO
+    )
+    if depth_frame.is_metric and depth_frame.depth_m is not None:
+        mediana = float(np.median(depth_frame.depth_m))
+        rotulo = f"Metrico aprox. (mediana ~{mediana:.1f} m)"
+    else:
+        rotulo = "Relativo (sem escala metrica)"
+    cv2.putText(
+        cor, rotulo, (8, int(altura) - 22), cv2.FONT_HERSHEY_SIMPLEX,
+        0.42, (255, 255, 255), 1, cv2.LINE_AA,
+    )
+    cv2.putText(
+        cor, "perto=claro | longe=escuro", (8, int(altura) - 6),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.36, (220, 220, 220), 1, cv2.LINE_AA,
+    )
+    return cor
 
 
 # ============================================================
@@ -428,6 +500,9 @@ _TERMOS_VISUAIS = (
     "cadeira", "mesa", "porta", "janela", "parede", "chao", "piso", "degrau",
     "escada", "rampa", "obstaculo", "buraco", "lixeira", "caixa", "garrafa",
     "copo", "pessoa", "pessoas", "gente", "homem", "mulher", "crianca",
+    "rosto", "rostos", "aparencia", "detalhe", "detalhes", "visual",
+    "visuais", "cabelo", "cabelos", "olhos", "expressao", "sorriso", "barba",
+    "vindo", "olhando", "enxergando", "enxerga", "identifica", "identificar",
     "cachorro", "gato", "carro", "onibus", "bicicleta", "moto", "faixa",
     "semaforo", "quantos", "quantas", "onde esta", "onde fica", "onde tem",
 )
@@ -450,13 +525,41 @@ def _pergunta_visual(texto: str) -> bool:
     return bool(_TERMOS_VISUAIS_RE.search(_normalizar_texto(texto)))
 
 
-def _consultar_vlm(pergunta: str) -> Optional[str]:
-    """Envia o quadro atual ao VLM local; retorna None se não houver imagem/VLM."""
+_TERMOS_LEITURA_RE = re.compile(
+    r"\b(?:leia|ler|leitura|escrito|escrita|texto|textos|placa|placas|"
+    r"letreiro|letreiros|rotulo|rotulos|sinal|sinais)\b"
+)
+
+
+def _pedido_leitura(texto: str) -> bool:
+    """Heurística: o usuário pediu para ler o que está escrito?"""
+    return bool(_TERMOS_LEITURA_RE.search(_normalizar_texto(texto)))
+
+
+def _consultar_vlm(
+    pergunta: str, qualidade=None
+) -> Optional[str]:
+    """Envia o quadro atual ao VLM local; retorna None se não houver imagem/VLM.
+
+    Antes de gastar a inferência, mede a qualidade do quadro. Se estiver
+    desfocado/escuro/estourado, não pede descrição: o guia recebe a instrução
+    de não afirmar detalhes finos em vez de receber uma descrição inventada.
+    """
     if not estado.camera_ativa or estado.frame_limpo is None:
         return None
     if (time.time() - estado.frame_limpo_ts) > 5.0:
         return None
     frame = estado.frame_limpo
+    if qualidade is None:
+        qualidade = avaliar_qualidade(frame)
+    estado.qualidade_status = qualidade
+    if not qualidade.ok:
+        log(
+            "VLM ignorado: qualidade insuficiente "
+            f"({qualidade.motivo}): {qualidade.mensagem_pt}",
+            "vlm",
+        )
+        return None
     h, w = frame.shape[:2]
     if max(h, w) > 448:
         escala = 448.0 / max(h, w)
@@ -479,31 +582,85 @@ def _consultar_vlm(pergunta: str) -> Optional[str]:
     return descricao
 
 
+_REGRA_CONTEXTO_ATUAL = (
+    "Use somente as informações deste contexto atual e, se houver, do bloco "
+    "VLM do pedido atual. Ignore objetos, cores, roupas, textos ou detalhes "
+    "visuais citados em respostas anteriores que não apareçam aqui."
+)
+
+
 def _montar_texto_com_contexto(
-    pergunta: str, descricao_vlm: Optional[str] = None
+    pergunta: str,
+    descricao_vlm: Optional[str] = None,
+    *,
+    texto_ocr: Optional[str] = None,
+    qualidade=None,
 ) -> str:
     """Anexa ao pedido do usuário o contexto atual da câmera dos óculos.
 
     É esse texto que o Nemotron (LLM) recebe. O bloco de contexto fica apenas
     entre o back-end e o LLM; o navegador mostra somente a fala do usuário e a
-    resposta do guia.
+    resposta do guia. Campos negativos explícitos ("não observados") e a regra
+    anti-histórico impedem que cores, roupas e objetos de respostas anteriores
+    sejam reaproveitados como se fossem da cena atual.
     """
     agora = time.time()
+    linhas = ["Contexto atual da câmera dos óculos:"]
     if not estado.camera_ativa or estado.descricao_camera is None:
-        contexto = "Contexto atual da câmera dos óculos: câmera desativada no momento."
+        linhas.append(
+            "- Status: câmera desativada no momento; nada observado."
+        )
     elif (agora - estado.camera_frame_ts) > 5.0:
-        contexto = (
-            "Contexto atual da câmera dos óculos: câmera ativa, mas sem imagens "
-            "novas nos últimos segundos."
+        linhas.append(
+            "- Status: câmera ativa, mas sem imagens novas nos últimos "
+            "segundos; nada observado neste instante."
         )
     else:
-        contexto = f"Contexto atual da câmera dos óculos: {estado.descricao_camera}"
+        linhas.append("- Status: câmera ativa.")
+        linhas.append(f"- {estado.descricao_camera}")
+        linhas.extend(
+            f"- {linha}" for linha in _resumo_profundidade_movimento_contexto()
+        )
         if estado.orientacao_caminho:
-            contexto += (
-                "\nOrientação aproximada de caminho pela câmera: "
+            linhas.append(
+                "- Orientação aproximada de caminho pela câmera: "
                 f"{estado.orientacao_caminho}"
             )
-    texto = f"{contexto}\n\nPedido do usuário: {pergunta}"
+    if descricao_vlm:
+        linhas.append(
+            "- Cores, roupas, textos, expressões e aparência: use somente o "
+            "bloco \"Descrição visual detalhada da câmera (VLM)\" abaixo, "
+            "que descreve a imagem atual."
+        )
+    elif texto_ocr:
+        linhas.append(
+            "- Cores, roupas, expressões e aparência: não observados neste "
+            "pedido (sem bloco VLM). Textos: use somente o OCR determinístico "
+            "abaixo."
+        )
+    else:
+        linhas.append(
+            "- Cores, roupas, textos, expressões e aparência: não observados "
+            "neste pedido (sem bloco VLM). Não invente nem reaproveite esses "
+            "detalhes de respostas anteriores."
+        )
+    if qualidade is not None:
+        linhas.append(f"- {descrever_qualidade_pt(qualidade)}")
+    if texto_ocr is not None:
+        if texto_ocr.strip():
+            linhas.append(
+                "- Texto lido pela câmera (OCR determinístico): " + texto_ocr
+            )
+            linhas.append(
+                "- Regra: use exatamente o texto do OCR; não invente outras "
+                "palavras, números ou placas."
+            )
+        else:
+            linhas.append(
+                "- Texto lido pela câmera (OCR): nenhum texto legível encontrado."
+            )
+    linhas.append(f"- Regra: {_REGRA_CONTEXTO_ATUAL}")
+    texto = "\n".join(linhas) + f"\n\nPedido do usuário: {pergunta}"
     if descricao_vlm:
         texto += (
             "\n\nDescrição visual detalhada da câmera (VLM): "
@@ -522,42 +679,117 @@ class ApresentacaoReq(BaseModel):
     voice_id: Optional[str] = None
 
 class ConfigCamera(BaseModel):
-    camera: int = 0
+    # Índice de webcam (0, 1...) ou URL de celular (http(s)://, rtsp://, rtmp://).
+    camera: int | str = 0
     yolo_model: str = "yoloe-26s-seg.pt"
-    midas_model: str = "MiDaS_small"
-    conf: float = 0.12
+    depth_model: Optional[str] = None
+    midas_model: Optional[str] = None  # compatibilidade com clientes antigos
+    depth_device: Optional[str] = None
+    depth_every: Optional[int] = None  # 1 = todo frame; env OCULOS_DEPTH_EVERY
+    camera_fov_h: Optional[float] = None  # graus; env OCULOS_CAMERA_FOV_H
+    autoescala_relativa: bool = False  # opcional p/ modelos relativos (scale.py)
+    conf: float = 0.30
     imgsz: int = 640
     classes: Optional[list[str]] = None
+
+_CAMERA_INDICE_MAX = 16
+_CAMERA_ESQUEMAS_URL = ("http://", "https://", "rtsp://", "rtmp://")
+
+
+def normalizar_fonte_camera(valor: int | str | None) -> int | str:
+    """Valida índice de webcam ou URL de stream de celular (IP Webcam/RTSP)."""
+    if valor is None:
+        return 0
+    if isinstance(valor, bool):
+        raise ValueError("Fonte de câmera inválida.")
+    if isinstance(valor, int):
+        if 0 <= valor <= _CAMERA_INDICE_MAX:
+            return valor
+        raise ValueError(
+            f"Índice de câmera fora da faixa (0 a {_CAMERA_INDICE_MAX})."
+        )
+    texto = str(valor).strip()
+    if not texto:
+        return 0
+    if texto.isascii() and texto.isdigit():
+        indice = int(texto)
+        if 0 <= indice <= _CAMERA_INDICE_MAX:
+            return indice
+        raise ValueError(
+            f"Índice de câmera fora da faixa (0 a {_CAMERA_INDICE_MAX})."
+        )
+    if texto.lower().startswith(_CAMERA_ESQUEMAS_URL):
+        return texto
+    raise ValueError(
+        "Fonte de câmera inválida. Use um índice (ex.: 0, 1) ou uma URL "
+        "http(s)://, rtsp:// ou rtmp:// (ex.: http://192.168.0.10:8080/video)."
+    )
+
+
+def _abrir_captura_camera(fonte: int | str):
+    """Abre webcam local (DirectShow) ou stream de celular (URL via FFmpeg)."""
+    if isinstance(fonte, int):
+        cap = cv2.VideoCapture(fonte, cv2.CAP_DSHOW)
+        if cap.isOpened():
+            return cap
+        cap.release()
+        cap = cv2.VideoCapture(fonte)
+        return cap if cap.isOpened() else None
+    for backend in (getattr(cv2, "CAP_FFMPEG", 1900), cv2.CAP_ANY):
+        try:
+            cap = cv2.VideoCapture(fonte, backend)
+        except Exception:
+            continue
+        if cap.isOpened():
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            return cap
+        cap.release()
+    return None
 
 # ============================================================
 # Pipeline de captura (roda em thread separada)
 # ============================================================
 def _loop_captura(config: ConfigCamera) -> None:
-    """Thread principal: câmera + detector aberto + MiDaS + pipeline espacial + Nemotron."""
+    """Thread principal: câmera + YOLOE + profundidade + pipeline espacial + Nemotron."""
     import torch
+
+    modelo_depth = resolver_nome_modelo(config.depth_model, config.midas_model)
+    depth_device = config.depth_device or os.environ.get("OCULOS_DEPTH_DEVICE", "auto")
+
+    try:
+        fonte_camera = normalizar_fonte_camera(config.camera)
+    except ValueError as exc:
+        log(f"Fonte de câmera inválida: {exc}", "erro")
+        estado.camera_ativa = False
+        estado.camera_fonte = None
+        return
 
     try:
         require_camera_permission(
             "Centro de Comando — Óculos Assistivos",
             (
-                f"Câmera: {config.camera} | YOLO: {config.yolo_model} | "
-                f"MiDaS: {config.midas_model} | Nemotron: {estado.nemotron_conectado}"
+                f"Câmera: {fonte_camera} | YOLO: {config.yolo_model} | "
+                f"Profundidade: {modelo_depth} | Nemotron: {estado.nemotron_conectado}"
             ),
         )
     except Exception as exc:
         log(f"Permissão de câmera não concedida: {exc}", "erro")
         estado.camera_ativa = False
+        estado.camera_fonte = None
         return
 
-    calib = DepthCalibrator()
-    pipeline = SpatialPipeline(
-        source=f"{config.yolo_model}+{config.midas_model}",
-        calibrator=calib,
-        alert_config=AlertConfig(min_confidence=config.conf),
-    )
-
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    log(f"Dispositivo: {device}")
+    # Confiança mínima do detector: limita falsos positivos do vocabulário
+    # aberto do YOLOE. Valores fora da faixa são limitados por segurança.
+    try:
+        conf_deteccao = float(config.conf)
+    except (TypeError, ValueError):
+        conf_deteccao = 0.30
+    conf_deteccao = min(max(conf_deteccao, 0.05), 0.95)
+    log(f"Dispositivo: {device} | confiança mínima do detector: {conf_deteccao:.2f}")
     log(f"Carregando detector ({config.yolo_model})...")
     try:
         yolo, nome_detector = _carregar_detector(config.yolo_model, config.classes)
@@ -572,31 +804,72 @@ def _loop_captura(config: ConfigCamera) -> None:
         except Exception as exc2:
             log(f"Falha ao carregar detector de fallback: {exc2}", "erro")
             estado.camera_ativa = False
+            estado.camera_fonte = None
             return
     log(f"Detector ativo: {nome_detector}")
     yolo.to(device)
     dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-    _ = yolo(dummy, conf=config.conf, imgsz=config.imgsz, verbose=False)
+    _ = yolo(dummy, conf=conf_deteccao, imgsz=config.imgsz, verbose=False)
 
-    log("Carregando MiDaS...")
-    midas = torch.hub.load("intel-isl/MiDaS", config.midas_model, trust_repo=True)
-    midas.to(device)
-    midas.eval()
-    midas_transforms = torch.hub.load("intel-isl/MiDaS", "transforms", trust_repo=True)
-    transform = (
-        midas_transforms.dpt_transform
-        if config.midas_model in {"dpt_large", "dpt_hybrid"}
-        else midas_transforms.small_transform
-    )
-    with torch.no_grad():
-        _ = midas(transform(dummy).to(device))
-
-    cap = cv2.VideoCapture(config.camera, cv2.CAP_DSHOW)
-    if not cap.isOpened():
-        cap = cv2.VideoCapture(config.camera)
-    if not cap.isOpened():
-        log(f"Não foi possível abrir a câmera {config.camera}", "erro")
+    log(f"Carregando modelo de profundidade ({modelo_depth}, device={depth_device})...")
+    try:
+        depth_source = criar_depth_source(
+            modelo_depth,
+            device=depth_device,
+            permitir_fallback=True,
+            aquecer=True,
+        )
+    except Exception as exc:
+        log(f"Falha ao carregar modelo de profundidade: {exc}", "erro")
         estado.camera_ativa = False
+        estado.camera_fonte = None
+        estado.depth_status = {}
+        return
+    nome_depth = getattr(depth_source, "nome", modelo_depth)
+    metrico_depth = bool(getattr(depth_source, "metrico", False))
+    fallback_depth = nome_depth == "midas_small" and modelo_depth != "midas_small"
+    log(
+        f"Profundidade ativa: {nome_depth} (métrico={metrico_depth}"
+        + (", fallback MiDaS)" if fallback_depth else ")")
+    )
+    depth_every = _resolver_depth_every(config.depth_every)
+    fov_camera = _resolver_fov_camera(config.camera_fov_h)
+    autoescala_relativa = _autoescala_habilitada(config.autoescala_relativa)
+    log(
+        f"Profundidade a cada {depth_every} frame(s), FOV {fov_camera:.1f}°"
+        + (" | autoescala relativa habilitada" if autoescala_relativa else "")
+    )
+    estado.depth_status = {
+        "modelo": nome_depth,
+        "is_metric": metrico_depth,
+        "infer_ms": 0.0,
+        "fallback": fallback_depth,
+        "depth_every": depth_every,
+        "camera_fov_h": round(fov_camera, 1),
+        "geometry": None,
+    }
+    estado.motion_status = {}
+    estado.depth_visual = None
+
+    calib = DepthCalibrator()
+    pipeline = SpatialPipeline(
+        source=f"{config.yolo_model}+{nome_depth}",
+        calibrator=calib,
+        alert_config=AlertConfig(min_confidence=conf_deteccao),
+    )
+
+    log(f"Abrindo fonte de câmera: {fonte_camera}")
+    cap = _abrir_captura_camera(fonte_camera)
+    if cap is None or not cap.isOpened():
+        if cap is not None:
+            cap.release()
+        log(
+            f"Não foi possível abrir a câmera (fonte {fonte_camera}). "
+            "Verifique o índice, a URL e se o celular está na mesma rede.",
+            "erro",
+        )
+        estado.camera_ativa = False
+        estado.camera_fonte = None
         return
 
     log("Câmera aberta. Iniciando captura...")
@@ -606,6 +879,22 @@ def _loop_captura(config: ConfigCamera) -> None:
     frame_id = 0
     memoria_deteccoes: dict = {}
     start = time.perf_counter()
+    filtro_temporal = TemporalDepthFilter(alpha=0.6)
+    suavizador = SuavizadorDeteccoes() if smooth_ativo() else None
+    if suavizador is not None:
+        log(
+            "Suavização de detecções ativa: "
+            + ("supervision" if suavizador.usando_supervision else "EMA interna")
+        )
+    motion_analyzer = MotionAnalyzer()
+    intrinsics: Optional[CameraIntrinsics] = None
+    ultimo_depth_frame: Optional[DepthFrame] = None
+    ultima_geometria = None
+    ultimo_geometria_dict: Optional[dict] = None
+    ultimo_aviso_geo = -999.0
+    ultimo_aviso_mov = -999.0
+    ultimo_aviso_escala = -999.0
+    ultimo_log_autoescala = -999.0
 
     try:
         while not estado._stop_event.is_set():
@@ -617,9 +906,11 @@ def _loop_captura(config: ConfigCamera) -> None:
             # Guarda uma cópia limpa (sem anotações) para o VLM sob demanda.
             estado.frame_limpo = frame.copy()
             estado.frame_limpo_ts = time.time()
+            if frame_id % 15 == 0:
+                estado.qualidade_status = avaliar_qualidade(frame)
 
             ts = time.perf_counter()
-            results = yolo(frame, conf=config.conf, imgsz=config.imgsz, verbose=False)
+            results = yolo(frame, conf=conf_deteccao, imgsz=config.imgsz, verbose=False)
             detections: list[Detection] = []
             for result in results:
                 boxes = result.boxes
@@ -641,20 +932,98 @@ def _loop_captura(config: ConfigCamera) -> None:
                         )
                     )
 
-            input_batch = transform(frame).to(device)
-            with torch.no_grad():
-                prediction = midas(input_batch)
-            prediction = torch.nn.functional.interpolate(
-                prediction.unsqueeze(1),
-                size=frame.shape[:2],
-                mode="bicubic",
-                align_corners=False,
-            ).squeeze()
-            depth = prediction.cpu().numpy()
+            if suavizador is not None and detections:
+                detections = suavizador.suavizar(detections, frame_id)
 
+            depth_novo = False
+            estimativa_escala = None
+            if frame_id % depth_every == 0 or ultimo_depth_frame is None:
+                try:
+                    depth_frame = depth_source.ler(frame, ts)
+                except Exception as exc:
+                    log(f"Falha na inferência de profundidade ({nome_depth}): {exc}", "erro")
+                    if nome_depth == "midas_small":
+                        time.sleep(0.01)
+                        continue
+                    # Fallback em tempo de execução (ex.: CUDA OOM, erro do modelo).
+                    try:
+                        # Libera a VRAM do modelo que falhou antes de carregar o MiDaS.
+                        antigo, depth_source = depth_source, None
+                        del antigo
+                        if torch.cuda.is_available():
+                            torch.cuda.empty_cache()
+                        depth_source = criar_depth_source(
+                            "midas_small", device=depth_device, aquecer=False
+                        )
+                        nome_depth = getattr(depth_source, "nome", "midas_small")
+                        metrico_depth = False
+                        fallback_depth = True
+                        pipeline.source = f"{config.yolo_model}+{nome_depth}"
+                        filtro_temporal.reset()
+                        motion_analyzer.reset()
+                        ultimo_depth_frame = None
+                        ultima_geometria = None
+                        ultimo_geometria_dict = None
+                        log("Fallback de profundidade ativado: midas_small", "erro")
+                        depth_frame = depth_source.ler(frame, ts)
+                    except Exception as exc2:
+                        log(f"Fallback MiDaS também falhou: {exc2}", "erro")
+                        time.sleep(0.01)
+                        continue
+                depth_novo = True
+                try:
+                    depth_frame = filtro_temporal.aplicar(depth_frame)
+                except Exception as exc:
+                    agora = time.monotonic()
+                    if agora - ultimo_aviso_mov >= 10.0:
+                        log(f"Falha no filtro temporal de profundidade: {exc}", "erro")
+                        ultimo_aviso_mov = agora
+                if (
+                    intrinsics is None
+                    or intrinsics.width != frame.shape[1]
+                    or intrinsics.height != frame.shape[0]
+                ):
+                    intrinsics = CameraIntrinsics.de_arquivo_ou_padrao(
+                        frame.shape[1], frame.shape[0], fov_camera
+                    )
+                if autoescala_relativa and not depth_frame.is_metric and detections:
+                    try:
+                        estimativa_escala = estimar_escala_relativa(
+                            depth_frame.depth_rel, intrinsics, detections
+                        )
+                        if estimativa_escala.aplicar:
+                            convertido = converter_para_metrico(
+                                depth_frame.depth_rel,
+                                estimativa_escala,
+                                intrinsics=intrinsics,
+                                source=depth_frame.source,
+                                timestamp=depth_frame.timestamp,
+                                infer_ms=depth_frame.infer_ms,
+                            )
+                            if convertido is not None:
+                                depth_frame = convertido
+                                agora_escala = time.monotonic()
+                                if agora_escala - ultimo_log_autoescala >= 5.0:
+                                    log(
+                                        "Autoescala relativa aplicada: fator="
+                                        f"{estimativa_escala.fator:.3f} m/unid, "
+                                        f"confiança={estimativa_escala.confianca:.2f} "
+                                        "(escala aproximada, não é medição exata).",
+                                        "depth",
+                                    )
+                                    ultimo_log_autoescala = agora_escala
+                    except Exception as exc:
+                        agora = time.monotonic()
+                        if agora - ultimo_aviso_escala >= 10.0:
+                            log(f"Falha na autoescala relativa: {exc}", "erro")
+                            ultimo_aviso_escala = agora
+                ultimo_depth_frame = depth_frame
+            else:
+                depth_frame = ultimo_depth_frame
+
+            eh_metrico = bool(depth_frame.is_metric and depth_frame.depth_m is not None)
             result_pipe = pipeline.process_frame(
-                frame_id, ts, detections, depth,
-                float(depth.min()), float(depth.max()), frame.shape[1],
+                frame_id, ts, detections, depth_frame, 0.0, 1.0, frame.shape[1],
             )
 
             # Contexto que o guia usa para "enxergar" o ambiente quando perguntado.
@@ -662,8 +1031,78 @@ def _loop_captura(config: ConfigCamera) -> None:
             obstaculos_estaveis = _atualizar_memoria_deteccoes(
                 memoria_deteccoes, result_pipe.obstacles, frame_id, time.monotonic()
             )
+
+            geometria = ultima_geometria if eh_metrico else None
+            geometria_dict = ultimo_geometria_dict if eh_metrico else None
+            if (
+                eh_metrico
+                and depth_frame.depth_m is not None
+                and (depth_novo or ultima_geometria is None)
+            ):
+                if intrinsics is None:
+                    intrinsics = CameraIntrinsics.de_arquivo_ou_padrao(
+                        frame.shape[1], frame.shape[0], fov_camera
+                    )
+                try:
+                    t_geo = time.perf_counter()
+                    geometria = analisar_geometria(depth_frame.depth_m, intrinsics)
+                    geo_ms = round((time.perf_counter() - t_geo) * 1000.0, 2)
+                    ultima_geometria = geometria
+                    geometria_dict = geometria.to_dict(incluir_celulas=False)
+                    geometria_dict["analise_ms"] = geo_ms
+                    ultimo_geometria_dict = geometria_dict
+                except Exception as exc:
+                    agora = time.monotonic()
+                    if agora - ultimo_aviso_geo >= 10.0:
+                        log(f"Falha na geometria 3D: {exc}", "erro")
+                        ultimo_aviso_geo = agora
+                    geometria = ultima_geometria
+                    geometria_dict = ultimo_geometria_dict
+
+            if depth_novo:
+                try:
+                    motion_info = motion_analyzer.processar(frame, depth_frame)
+                    estado.motion_status = motion_info.to_dict()
+                except Exception as exc:
+                    agora = time.monotonic()
+                    if agora - ultimo_aviso_mov >= 10.0:
+                        log(f"Falha na análise de movimento: {exc}", "erro")
+                        ultimo_aviso_mov = agora
+                estado.depth_visual = _gerar_visual_profundidade(depth_frame)
+
+            estado.depth_status = {
+                "modelo": depth_frame.source,
+                "is_metric": bool(depth_frame.is_metric),
+                "infer_ms": round(float(depth_frame.infer_ms), 2),
+                "fallback": fallback_depth,
+                "depth_every": depth_every,
+                "camera_fov_h": round(
+                    intrinsics.fov_h_efetivo_deg
+                    if intrinsics is not None
+                    else fov_camera,
+                    1,
+                ),
+                "intrinsics_source": (
+                    intrinsics.source if intrinsics is not None else "fov_padrao"
+                ),
+                "geometry": geometria_dict,
+            }
+            if estimativa_escala is not None:
+                estado.depth_status["autoescala"] = {
+                    "fator": (
+                        round(float(estimativa_escala.fator), 3)
+                        if estimativa_escala.fator is not None
+                        else None
+                    ),
+                    "confianca": round(float(estimativa_escala.confianca), 2),
+                    "aplicar": bool(estimativa_escala.aplicar),
+                    "motivo": estimativa_escala.motivo,
+                }
+
             estado.descricao_camera = _descrever_cena(obstaculos_estaveis)
-            estado.orientacao_caminho = _descrever_caminho(depth, obstaculos_estaveis)
+            estado.orientacao_caminho = _descrever_caminho(
+                depth_frame, obstaculos_estaveis, geometria=geometria
+            )
             estado.camera_frame_ts = time.time()
 
             # Guarda frame com anotacoes para o video_feed
@@ -697,8 +1136,14 @@ def _loop_captura(config: ConfigCamera) -> None:
         cap.release()
         cv2.destroyAllWindows()
         estado.camera_ativa = False
+        estado.camera_fonte = None
         estado.frame_limpo = None
+        estado.descricao_camera = None
         estado.orientacao_caminho = None
+        estado.depth_status = {}
+        estado.motion_status = {}
+        estado.depth_visual = None
+        estado.qualidade_status = None
         log("Captura encerrada.")
 
 # ============================================================
@@ -710,23 +1155,68 @@ def root():
         "<html><body><h2>Centro de Comando — Back-end ativo</h2>"
         "<p>Abra <code>centro_comando.html</code> no navegador.</p>"
         "<p>Endpoints: <code>/status</code>, <code>/video_feed</code>, "
-        "<code>/alertas</code>, <code>/logs</code>, "
+        "<code>/depth_feed</code>, <code>/alertas</code>, <code>/logs</code>, "
         "<code>POST /conectar</code>, <code>POST /desconectar</code>, "
-        "<code>POST /falar</code>, <code>POST /configurar-camera</code>, "
+        "<code>POST /falar</code>, <code>POST /ler</code>, "
+        "<code>POST /configurar-camera</code>, "
         "<code>WS /ws/mic</code>.</p>"
         "</body></html>"
     )
 
 @app.get("/status")
 def status():
+    depth_info = dict(estado.depth_status)
+    geometry_info = depth_info.get("geometry")
     return JSONResponse({
         "camera_ativa": estado.camera_ativa,
+        "camera_fonte": (
+            estado.camera_fonte if estado.camera_ativa else None
+        ),
         "nemotron_conectado": estado.nemotron_conectado,
         "voz_falando": estado.voz_falando,
         "ultimo_alerta": estado.ultimo_alerta,
         "total_alertas": len(estado.alertas_recentes),
         "total_logs": len(estado.logs),
+        "profundidade": depth_info,
+        "depth_modelo": depth_info.get("modelo"),
+        "depth_ms": depth_info.get("infer_ms"),
+        "depth_is_metric": depth_info.get("is_metric"),
+        "depth_geometry": geometry_info,
+        "movimento": dict(estado.motion_status),
+        "orientacao_caminho": estado.orientacao_caminho,
+        "agregados": status_agregados(),
+        "qualidade_imagem": (
+            estado.qualidade_status.to_dict()
+            if estado.qualidade_status is not None
+            else None
+        ),
+        "ocr_pronto": estado.ocr.pronto,
+        "vad_metodo": estado.vad.metodo,
     })
+
+@app.get("/depth_feed")
+def depth_feed():
+    """Stream MJPEG do mini-mapa colorido de profundidade (perto=claro)."""
+    def gerar():
+        while True:
+            if estado.depth_visual is not None:
+                _, jpeg = cv2.imencode(
+                    ".jpg", estado.depth_visual, [cv2.IMWRITE_JPEG_QUALITY, 72]
+                )
+                yield (b"--frame\r\n"
+                       b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n")
+            else:
+                vazio = np.zeros((240, 320, 3), dtype=np.uint8)
+                cv2.putText(
+                    vazio, "Mapa de profundidade: aguardando camera",
+                    (10, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.42,
+                    (120, 120, 120), 1, cv2.LINE_AA,
+                )
+                _, jpeg = cv2.imencode(".jpg", vazio)
+                yield (b"--frame\r\n"
+                       b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n")
+            time.sleep(0.08)
+    return StreamingResponse(gerar(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 @app.get("/video_feed")
 def video_feed():
@@ -833,11 +1323,42 @@ def falar(cmd: ComandoFalar):
         )
     if not cmd.texto.strip():
         return JSONResponse({"ok": False, "erro": "Texto vazio"}, status_code=400)
+
+    qualidade = None
+    texto_ocr: Optional[str] = None
+    quer_leitura = _pedido_leitura(cmd.texto)
+    if estado.camera_ativa and estado.frame_limpo is not None:
+        qualidade = avaliar_qualidade(estado.frame_limpo)
+        estado.qualidade_status = qualidade
+        if quer_leitura and ocr_ativo() and estado.ocr.disponivel:
+            resultado_ocr = estado.ocr.ler(estado.frame_limpo)
+            texto_ocr = resultado_ocr.texto
+            log(
+                f"OCR ({len(resultado_ocr.linhas)} linha(s), "
+                f"disponível={resultado_ocr.disponivel}): "
+                f"{texto_ocr[:120] or 'nenhum texto legível'}",
+                "ocr",
+            )
+        elif quer_leitura:
+            log("OCR solicitado, mas o RapidOCR não está disponível.", "ocr")
+
     descricao_vlm = None
-    if estado.camera_ativa and _pergunta_visual(cmd.texto):
-        descricao_vlm = _consultar_vlm(cmd.texto)
+    if (
+        estado.camera_ativa
+        and _pergunta_visual(cmd.texto)
+        and not quer_leitura
+        and (qualidade is None or qualidade.ok)
+    ):
+        descricao_vlm = _consultar_vlm(cmd.texto, qualidade)
+
     ok = estado.agente.falar(
-        _montar_texto_com_contexto(cmd.texto, descricao_vlm), voice_id=cmd.voice_id
+        _montar_texto_com_contexto(
+            cmd.texto,
+            descricao_vlm,
+            texto_ocr=texto_ocr,
+            qualidade=qualidade,
+        ),
+        voice_id=cmd.voice_id,
     )
     if not ok:
         log("Nemotron recusou / falhou ao falar", "erro")
@@ -847,6 +1368,31 @@ def falar(cmd: ComandoFalar):
         )
     log(f"Nemotron falou: {cmd.texto[:60]}", "voz")
     return JSONResponse({"ok": True, "mensagem": "Texto enviado ao Nemotron"})
+
+@app.post("/ler")
+def ler_texto():
+    """Lê o texto do quadro atual com RapidOCR (leitura determinística)."""
+    if not estado.camera_ativa or estado.frame_limpo is None:
+        return JSONResponse(
+            {"ok": False, "erro": "Câmera desativada ou sem imagem"}, status_code=400
+        )
+    frame = estado.frame_limpo
+    qualidade = avaliar_qualidade(frame)
+    estado.qualidade_status = qualidade
+    resultado = estado.ocr.ler(frame)
+    log(
+        f"OCR sob demanda: {len(resultado.linhas)} linha(s); "
+        f"texto={resultado.texto[:120] or 'nenhum'}",
+        "ocr",
+    )
+    return JSONResponse({
+        "ok": bool(resultado.disponivel),
+        "texto": resultado.texto,
+        "linhas": [linha.to_dict() for linha in resultado.linhas],
+        "disponivel": resultado.disponivel,
+        "erro": resultado.erro,
+        "qualidade": qualidade.to_dict(),
+    })
 
 @app.post("/apresentacao")
 def apresentacao(req: ApresentacaoReq):
@@ -872,36 +1418,57 @@ def apresentacao(req: ApresentacaoReq):
 
 @app.post("/configurar-camera")
 def configurar_camera(cfg: ConfigCamera):
-    """Inicia a captura de câmera com YOLOE/MiDaS."""
+    """Inicia a captura de câmera com YOLOE + fonte de profundidade."""
+    try:
+        fonte_camera = normalizar_fonte_camera(cfg.camera)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "erro": str(exc)}, status_code=400)
     if estado.camera_ativa:
         return JSONResponse({"ok": False, "erro": "Câmera já ativa"}, status_code=400)
 
+    cfg.camera = fonte_camera
     estado._stop_event.clear()
     estado.camera_ativa = True
+    estado.camera_fonte = fonte_camera
     estado.descricao_camera = None
     estado.orientacao_caminho = None
     estado.camera_frame_ts = 0.0
     estado.frame_limpo = None
     estado.frame_limpo_ts = 0.0
+    estado.depth_status = {}
+    estado.motion_status = {}
+    estado.depth_visual = None
+    estado.qualidade_status = None
 
     t = threading.Thread(target=_loop_captura, args=(cfg,), daemon=True)
     estado.captura_thread = t
     t.start()
+    if ocr_ativo():
+        threading.Thread(
+            target=estado.ocr.aquecer, daemon=True, name="ocr-prewarm"
+        ).start()
     log(
-        f"Câmera iniciada: índice {cfg.camera}, detector {cfg.yolo_model}, "
-        f"MiDaS {cfg.midas_model}",
+        f"Câmera iniciada: fonte {fonte_camera}, detector {cfg.yolo_model}, "
+        f"profundidade {resolver_nome_modelo(cfg.depth_model, cfg.midas_model)}",
         "cam",
     )
-    return JSONResponse({"ok": True, "mensagem": "Câmera iniciada"})
+    return JSONResponse(
+        {"ok": True, "mensagem": "Câmera iniciada", "camera_fonte": fonte_camera}
+    )
 
 @app.post("/parar-camera")
 def parar_camera():
     estado._stop_event.set()
     estado.camera_ativa = False
+    estado.camera_fonte = None
     estado.descricao_camera = None
     estado.orientacao_caminho = None
     estado.frame_limpo = None
     estado.frame_limpo_ts = 0.0
+    estado.depth_status = {}
+    estado.motion_status = {}
+    estado.depth_visual = None
+    estado.qualidade_status = None
     log("Câmera parada pelo usuário", "cam")
     return JSONResponse({"ok": True, "mensagem": "Câmera parada"})
 
@@ -926,7 +1493,7 @@ async def microfone_ws(websocket: WebSocket):
         {"type":"status"}        (pergunta se o modelo já está pronto)
 
     Servidor -> navegador:
-        {"type":"transcript","text":"...","final":true}
+        {"type":"transcript","text":"...","final":true,"vad":{...},"denoise":{...}}
         {"type":"status","status":"pronto"|"carregando"|"erro"}
         {"type":"error","error":"..."}
     """
@@ -935,6 +1502,11 @@ async def microfone_ws(websocket: WebSocket):
     if not estado.asr.pronto:
         threading.Thread(
             target=estado.asr.aquecer, daemon=True, name="asr-prewarm"
+        ).start()
+    if vad_ativo() and not estado.vad_prewarm_iniciado:
+        estado.vad_prewarm_iniciado = True
+        threading.Thread(
+            target=estado.vad.aquecer, daemon=True, name="vad-prewarm"
         ).start()
 
     def _status_asr() -> str:
@@ -966,6 +1538,56 @@ async def microfone_ws(websocket: WebSocket):
                     continue
                 pcm = bytes(buffer)
                 buffer.clear()
+                denoise_info = None
+                if denoise_ativo():
+                    resultado_dn = await asyncio.to_thread(
+                        estado.denoiser.processar, pcm, 16000
+                    )
+                    pcm = resultado_dn.audio
+                    denoise_info = {
+                        "aplicado": resultado_dn.aplicado,
+                        "disponivel": resultado_dn.disponivel,
+                        "backend": resultado_dn.backend,
+                        "ganho_db": resultado_dn.ganho_db,
+                        "erro": resultado_dn.erro,
+                    }
+                    if resultado_dn.aplicado:
+                        log(
+                            "Foco na voz: "
+                            f"backend={resultado_dn.backend}, "
+                            f"ganho={resultado_dn.ganho_db:+.1f} dB",
+                            "voz",
+                        )
+                vad_info = None
+                if vad_ativo():
+                    try:
+                        resultado_vad = await asyncio.to_thread(
+                            estado.vad.avaliar, pcm
+                        )
+                        vad_info = resultado_vad.to_dict()
+                        if (
+                            resultado_vad.metodo == "silero"
+                            and not resultado_vad.fala
+                            and resultado_vad.probabilidade < 0.10
+                        ):
+                            log(
+                                "VAD descartou áudio sem fala "
+                                f"(prob={resultado_vad.probabilidade:.2f}, "
+                                f"rms={resultado_vad.rms:.4f})",
+                                "voz",
+                            )
+                            await websocket.send_json(
+                                {
+                                    "type": "transcript",
+                                    "text": "",
+                                    "final": True,
+                                    "vad": vad_info,
+                                    "denoise": denoise_info,
+                                }
+                            )
+                            continue
+                    except Exception as exc:
+                        log(f"Falha no VAD local: {exc}", "erro")
                 t0 = time.perf_counter()
                 try:
                     texto = await asyncio.to_thread(estado.asr.transcrever, pcm)
@@ -993,6 +1615,8 @@ async def microfone_ws(websocket: WebSocket):
                         "final": True,
                         "duracao_s": round(len(pcm) / 32000, 2),
                         "tempo_s": round(dt, 2),
+                        "vad": vad_info,
+                        "denoise": denoise_info,
                     }
                 )
             elif t in ("cancel", "reset"):

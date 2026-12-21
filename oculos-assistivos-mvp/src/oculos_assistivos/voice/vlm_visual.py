@@ -38,9 +38,12 @@ _PROMPT_SISTEMA = (
     "Você é o módulo de visão dos óculos assistivos de uma pessoa cega ou com baixa visão. "
     "Olhe a imagem atual da câmera e responda à pergunta do usuário em português do Brasil, "
     "em no máximo duas frases curtas e objetivas. "
-    "Responda somente ao que estiver claramente visível na imagem. "
+    "Descreva somente o que estiver nítido e claramente visível na imagem atual. "
+    "Não adivinhe e não complete a cena com suposições: se não tiver certeza do que é um "
+    "objeto, uma cor, uma roupa ou um texto, diga brevemente que não dá para identificar "
+    "com segurança. "
     "Se o objeto ou detalhe perguntado não aparecer na imagem, diga brevemente que não aparece; "
-    "não presuma objetos fora do enquadramento nem complete a cena com suposições. "
+    "não presuma objetos fora do enquadramento. "
     "Nunca afirme que o caminho está livre ou que é seguro atravessar. "
     "Não diga que você é um modelo de linguagem ou assistente virtual; fale apenas do que a câmera mostra."
 )
@@ -163,7 +166,7 @@ class VLMVisual:
             "think": False,
             "keep_alive": self.keep_alive,
             "options": {
-                "temperature": 0.2,
+                "temperature": 0.0,
                 "num_predict": self.max_tokens,
                 "num_ctx": 4096,
                 "num_gpu": self.num_gpu,

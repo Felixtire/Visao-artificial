@@ -477,6 +477,8 @@
   }
   input[type="text"]::placeholder { color: #8a665f; }
   input[type="text"]:focus { border-color: #9c5a4c; background: #1a1010; }
+  input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
+  .camera-fonte { flex: 1 1 280px; max-width: 420px; padding: 8px 12px; font-size: 0.8rem; }
 
   .chips-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 2px; }
   .suggestion {
@@ -556,6 +558,29 @@
     text-align: center;
     padding: 30px;
     z-index: 1;
+  }
+
+  /* Mini-mapa de profundidade (Etapa 2) */
+  .depth-panel { display: none; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 12px; }
+  .depth-panel.ativo { display: flex; }
+  .depth-mini {
+    width: 240px; max-width: 46%;
+    border-radius: 4px;
+    border: 1px solid var(--line-strong);
+    background: #0a0606;
+    display: block;
+  }
+  .depth-badge {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: #d8b078;
+    padding: 5px 9px;
+    border: 1px solid #7c5a34;
+    border-radius: 3px;
+    background: #2f2318;
   }
 
   /* Alertas e logs */
@@ -715,6 +740,10 @@
         <div class="dot off" id="dot-voz"></div>
         <div><small>Voz do guia</small><strong id="st-voz" style="color:#a8827a">Silenciosa</strong></div>
       </div>
+      <div class="status-row">
+        <div class="dot off" id="dot-depth"></div>
+        <div><small>Profundidade</small><strong id="st-depth" style="color:#a8827a">Desligada</strong></div>
+      </div>
     </div>
 
     <div class="side-foot">Nemotron Voice Agent • pt-BR</div>
@@ -729,7 +758,7 @@
       </div>
       <div class="top-chips">
         <span class="chip"><i></i>Web Audio PCM 24 kHz</span>
-        <span class="chip"><i></i>YOLOE + MiDaS + Nemotron</span>
+        <span class="chip"><i></i>YOLOE + DAv2/MiDaS + Nemotron</span>
       </div>
     </header>
 
@@ -759,8 +788,8 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="16" x2="16" y2="16"/></svg>
             </button>
             <div class="mic-info">
-              <div class="mic-title"><span class="mic-status" id="mic-status"></span><strong>Microfone contínuo</strong></div>
-              <p id="mic-texto">Microfone desligado — clique para ativar (fica sempre ouvindo até você desligar)</p>
+              <div class="mic-title"><span class="mic-status" id="mic-status"></span><strong>Microfone contínuo (foco na voz)</strong></div>
+              <p id="mic-texto">Microfone desligado — clique para ativar (foco na voz e ruído reduzido)</p>
             </div>
           </div>
 
@@ -789,6 +818,7 @@
 
           <div class="chips-row">
             <button class="suggestion" onclick="enviarTextoParaGuia('O que tem na minha frente?')">O que tem na minha frente?</button>
+            <button class="suggestion" onclick="enviarTextoParaGuia('Leia o texto à minha frente.')">Leia o texto</button>
             <button class="suggestion" onclick="enviarTextoParaGuia('Tem algum obstáculo perto de mim?')">Tem obstáculo perto?</button>
             <button class="suggestion" onclick="enviarTextoParaGuia('Para onde eu vou? Qual o caminho?')">Qual o caminho?</button>
             <button class="suggestion" onclick="enviarTextoParaGuia('Descreva o ambiente ao meu redor.')">Descreva o ambiente</button>
@@ -811,21 +841,42 @@
         <div class="grid-3">
           <div class="info-tile">
             <strong>Visão do ambiente</strong>
-            <span>YOLOE detecta objetos com vocabulário aberto e MiDaS estima a profundidade; o guia usa isso para indicar aproximadamente qual lado tem mais espaço, sem garantir que o caminho esteja livre. Em perguntas visuais, um VLM local descreve cores, roupas e textos sob demanda.</span>
+            <span>YOLOE detecta objetos com vocabulário aberto e uma fonte local de profundidade (Depth Anything V2 ou MiDaS, escolhida ao lado) estima distância relativa ou metros aproximados; o guia usa isso para indicar aproximadamente qual lado tem mais espaço, sem prometer que o caminho está desimpedido. Antes de descrever detalhes, o back-end mede a nitidez da imagem (imagem desfocada/escura não é descrita) e, em pedidos de leitura, usa RapidOCR local para ler textos sem adivinhar.</span>
           </div>
           <div class="info-tile">
-            <strong>Microfone contínuo</strong>
-            <span>Clique uma vez no 🎤 para ficar sempre ouvindo. A fala é reconhecida localmente no computador (Whisper em pt-BR), sem depender do navegador. Pausa enquanto o guia fala e volta sozinho depois.</span>
+            <strong>Microfone contínuo (foco na voz)</strong>
+            <span>Clique uma vez no 🎤 para ficar sempre ouvindo. O navegador pede cancelamento de eco, supressão de ruído e isolamento de voz; o áudio passa por filtro de voz e redução de ruído (RNNoise/noisereduce) antes do VAD e do Whisper local em pt-BR, sem sair do computador. Pausa enquanto o guia fala e volta sozinho depois. Reduz ruído de fundo, mas não separa duas pessoas falando ao mesmo tempo.</span>
           </div>
           <div class="info-tile">
             <strong>Alertas com segurança</strong>
-            <span>Os alertas da câmera são apenas registrados. O guia nunca afirma que o caminho está livre para travessia.</span>
+            <span>Os alertas da câmera são apenas registrados. O guia nunca afirma que o trajeto está desimpedido para travessia e recomenda bengala ou cão-guia; distâncias métricas são estimativas aproximadas.</span>
           </div>
         </div>
 
         <div class="btn-group">
           <button id="btn-camera" onclick="toggleCamera()" disabled class="secondary">Iniciar Câmera</button>
           <button id="btn-parar-camera" onclick="pararCamera()" disabled class="danger">Parar Câmera</button>
+        </div>
+
+        <div class="select-group">
+          <label for="inp-camera-fonte">Fonte da câmera:</label>
+          <input type="text" id="inp-camera-fonte" class="camera-fonte" list="lista-fontes-camera" placeholder="0 = webcam | 1 = celular virtual | http://IP:8080/video" autocomplete="off" spellcheck="false">
+          <datalist id="lista-fontes-camera">
+            <option value="0">Webcam local (índice 0)</option>
+            <option value="1">Celular como webcam virtual (DroidCam/Iriun — índice 1)</option>
+          </datalist>
+          <span class="hint" id="dica-camera-fonte">Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.</span>
+        </div>
+
+        <div class="select-group">
+          <label for="sel-depth">Profundidade:</label>
+          <select id="sel-depth">
+            <option value="dav2_small">Depth Anything V2 Small (relativo — padrão)</option>
+            <option value="dav2_metric_indoor_small">DAv2 Metric Indoor Small (metros aproximados)</option>
+            <option value="dav2_metric_outdoor_small">DAv2 Metric Outdoor Small (metros aproximados)</option>
+            <option value="midas_small">MiDaS Small (relativo — fallback)</option>
+          </select>
+          <span class="hint" id="dica-depth">Métrico = distâncias em metros aproximadas (estimativa monocular); relativo = zona e ordem de proximidade. Sempre use bengala ou cão-guia.</span>
         </div>
 
         <div class="select-group">
@@ -851,7 +902,14 @@
           <img id="img-camera" src="" alt="Câmera ao vivo">
           <div class="cam-placeholder">Inicie a câmera na aba Visão Geral para ver o vídeo aqui.</div>
         </div>
-        <p class="hint">O stream vem do back-end FastAPI (/video_feed). As caixas são detecções YOLOE; o mapa de profundidade é do MiDaS.</p>
+        <div class="depth-panel" id="depth-panel">
+          <img id="img-depth" class="depth-mini" src="" alt="Mini-mapa de profundidade">
+          <div>
+            <span class="depth-badge" id="depth-badge">Profundidade: aguardando câmera</span>
+            <p class="hint" style="margin-top:8px;">Mini-mapa colorido do back-end (/depth_feed): claro = mais perto, escuro = mais longe. Escala apenas aproximada.</p>
+          </div>
+        </div>
+        <p class="hint">O stream vem do back-end FastAPI (/video_feed). As caixas são detecções YOLOE; a profundidade vem do modelo escolhido no seletor (Depth Anything V2 ou MiDaS).</p>
         <div class="btn-group">
           <button onclick="toggleCamera()" class="secondary">Iniciar Câmera</button>
           <button onclick="pararCamera()" class="danger">Parar Câmera</button>
@@ -891,10 +949,18 @@
 const API = "http://127.0.0.1:8765";
 const WS_URL = "ws://127.0.0.1:8765/ws";
 const PCM_RATE = 24000;
+const CAMERA_FONTE_KEY = "oculos_camera_fonte";
+const DICA_FONTE_CAMERA = "Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.";
 
 let nemotronConectado = false;
 let cameraAtiva = false;
 let vozFalandoBackend = false;
+const DEPTH_MODELOS = {
+  dav2_small: { nome: 'DAv2 Small (relativo)', curto: 'DAv2 relativo' },
+  dav2_metric_indoor_small: { nome: 'DAv2 Metric Indoor (métrico aproximado)', curto: 'DAv2 métrico (aprox.)' },
+  dav2_metric_outdoor_small: { nome: 'DAv2 Metric Outdoor (métrico aproximado)', curto: 'DAv2 métrico ext. (aprox.)' },
+  midas_small: { nome: 'MiDaS Small (relativo)', curto: 'MiDaS relativo' },
+};
 let respostaEmAndamento = false;
 let intervaloStatus = null;
 let intervaloAlertas = null;
@@ -918,6 +984,8 @@ let asrStatusTimer = null;
 let micStream = null;
 let micCtx = null;
 let micSource = null;
+let micFiltroPassaAlta = null;
+let micFiltroPassaBaixa = null;
 let micProcessor = null;
 let micGanhoSilencioso = null;
 let micGravando = false;
@@ -1283,13 +1351,13 @@ function atualizarUiMicrofone() {
       micTextoEl.textContent = "Microfone ativo — carregando o reconhecimento de voz local...";
       micTextoEl.style.color = "#c79a5b";
     } else if (reconhecimentoPausadoPorFala || guiaOcupado()) {
-      micTextoEl.textContent = "Microfone ativo — pausado enquanto o guia fala; volta a ouvir em seguida";
+      micTextoEl.textContent = "Microfone ativo (foco na voz) — pausado enquanto o guia fala; volta a ouvir em seguida";
       micTextoEl.style.color = "#c79a5b";
     } else if (micAguardandoTranscricao) {
       micTextoEl.textContent = "Microfone ativo — reconhecendo a fala...";
       micTextoEl.style.color = "#c79a5b";
     } else if (reconhecimentoRodando) {
-      micTextoEl.textContent = "Microfone sempre ativo — pode falar a qualquer momento (clique para desligar)";
+      micTextoEl.textContent = "Microfone sempre ativo (foco na voz) — pode falar a qualquer momento (clique para desligar)";
       micTextoEl.style.color = "#cf8d7b";
     } else {
       micTextoEl.textContent = "Microfone ativo — abrindo o microfone...";
@@ -1298,7 +1366,7 @@ function atualizarUiMicrofone() {
   } else {
     micBtn.classList.remove('recording');
     micStatusEl.className = 'mic-status';
-    micTextoEl.textContent = "Microfone desligado — clique para ativar (fica sempre ouvindo até você desligar)";
+    micTextoEl.textContent = "Microfone desligado — clique para ativar (foco na voz e ruído reduzido)";
     micTextoEl.style.color = "#a8827a";
   }
   atualizarOrb();
@@ -1439,6 +1507,14 @@ function pararCapturaMicrofone() {
     try { micSource.disconnect(); } catch (e) { /* ignora */ }
     micSource = null;
   }
+  if (micFiltroPassaAlta) {
+    try { micFiltroPassaAlta.disconnect(); } catch (e) { /* ignora */ }
+    micFiltroPassaAlta = null;
+  }
+  if (micFiltroPassaBaixa) {
+    try { micFiltroPassaBaixa.disconnect(); } catch (e) { /* ignora */ }
+    micFiltroPassaBaixa = null;
+  }
   if (micGanhoSilencioso) {
     try { micGanhoSilencioso.disconnect(); } catch (e) { /* ignora */ }
     micGanhoSilencioso = null;
@@ -1468,10 +1544,12 @@ async function iniciarCapturaMicrofone() {
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        channelCount: { ideal: 1 },
+        sampleRate: { ideal: 16000 },
+        echoCancellation: { ideal: true },
+        noiseSuppression: { ideal: true },
+        autoGainControl: { ideal: true },
+        voiceIsolation: { ideal: true },
       },
     });
   } catch (e) {
@@ -1506,11 +1584,23 @@ async function iniciarCapturaMicrofone() {
   }
   try { if (micCtx.state === 'suspended') await micCtx.resume(); } catch (e) { /* ignora */ }
   micSource = micCtx.createMediaStreamSource(micStream);
+  // Foco na voz no cliente: corta rumble/vento (<90 Hz) e chiado (>7,6 kHz)
+  // antes do VAD local e do envio ao back-end (que aplica RNNoise/noisereduce).
+  micFiltroPassaAlta = micCtx.createBiquadFilter();
+  micFiltroPassaAlta.type = 'highpass';
+  micFiltroPassaAlta.frequency.value = 90;
+  micFiltroPassaAlta.Q.value = 0.707;
+  micFiltroPassaBaixa = micCtx.createBiquadFilter();
+  micFiltroPassaBaixa.type = 'lowpass';
+  micFiltroPassaBaixa.frequency.value = 7600;
+  micFiltroPassaBaixa.Q.value = 0.707;
   micProcessor = micCtx.createScriptProcessor(4096, 1, 1);
   micGanhoSilencioso = micCtx.createGain();
   micGanhoSilencioso.gain.value = 0;
   micProcessor.onaudioprocess = processarAudioMicrofone;
-  micSource.connect(micProcessor);
+  micSource.connect(micFiltroPassaAlta);
+  micFiltroPassaAlta.connect(micFiltroPassaBaixa);
+  micFiltroPassaBaixa.connect(micProcessor);
   micProcessor.connect(micGanhoSilencioso);
   micGanhoSilencioso.connect(micCtx.destination);
   micGravando = true;
@@ -1765,6 +1855,15 @@ async function carregarStatus() {
   const btnParar = document.getElementById('btn-parar-camera');
   btnParar.disabled = !cameraAtiva;
 
+  const inpFonte = document.getElementById('inp-camera-fonte');
+  const dicaFonte = document.getElementById('dica-camera-fonte');
+  if (inpFonte) inpFonte.disabled = cameraAtiva;
+  if (dicaFonte) {
+    dicaFonte.textContent = cameraAtiva
+      ? 'Fonte ativa: ' + (s.camera_fonte !== null && s.camera_fonte !== undefined ? s.camera_fonte : '(desconhecida)')
+      : DICA_FONTE_CAMERA;
+  }
+
   const btnApres = document.getElementById('btn-apresentacao');
   btnApres.disabled = nemotronConectado === false;
 
@@ -1777,6 +1876,48 @@ async function carregarStatus() {
   } else {
     img.removeAttribute('src');
     img.style.display = 'none';
+  }
+
+  // Profundidade: selo, seletor e mini-mapa (Etapa 2).
+  const prof = s.profundidade || {};
+  const modeloDepth = s.depth_modelo || prof.modelo || '';
+  const modeloBase = String(modeloDepth).split(':')[0];
+  const metricoDepth = !!(s.depth_is_metric || prof.is_metric);
+  const selDepth = document.getElementById('sel-depth');
+  if (selDepth) selDepth.disabled = cameraAtiva;
+  const dotDepth = document.getElementById('dot-depth');
+  const stDepth = document.getElementById('st-depth');
+  const badgeDepth = document.getElementById('depth-badge');
+  const infoDepth = DEPTH_MODELOS[modeloBase];
+  if (dotDepth) dotDepth.className = 'dot ' + (cameraAtiva && modeloDepth ? 'on' : 'off');
+  if (stDepth) {
+    if (cameraAtiva && modeloDepth) {
+      stDepth.textContent = (infoDepth ? infoDepth.curto : modeloDepth) + (prof.fallback ? ' (fallback)' : '');
+      stDepth.style.color = metricoDepth ? '#d8b078' : '#c27b50';
+    } else {
+      stDepth.textContent = cameraAtiva ? 'Carregando...' : 'Desligada';
+      stDepth.style.color = '#a8827a';
+    }
+  }
+  if (badgeDepth) {
+    if (cameraAtiva && modeloDepth) {
+      const nome = infoDepth ? infoDepth.nome : modeloDepth;
+      const ms = (s.depth_ms !== undefined && s.depth_ms !== null) ? ` · ${Number(s.depth_ms).toFixed(1)} ms` : '';
+      badgeDepth.textContent = `Profundidade: ${nome}${metricoDepth ? ' · métrico aproximado' : ' · relativo'}${ms}`;
+    } else {
+      badgeDepth.textContent = 'Profundidade: aguardando câmera';
+    }
+  }
+  const painelDepth = document.getElementById('depth-panel');
+  const imgDepth = document.getElementById('img-depth');
+  if (cameraAtiva) {
+    if (painelDepth) painelDepth.classList.add('ativo');
+    if (imgDepth && (!imgDepth.src || !imgDepth.src.includes('/depth_feed'))) {
+      imgDepth.src = API + '/depth_feed?' + Date.now();
+    }
+  } else {
+    if (painelDepth) painelDepth.classList.remove('ativo');
+    if (imgDepth) imgDepth.removeAttribute('src');
   }
 }
 
@@ -1814,11 +1955,19 @@ async function toggleNemotron() {
 }
 
 async function toggleCamera() {
+  const selDepth = document.getElementById('sel-depth');
+  const depthModel = selDepth ? selDepth.value : 'dav2_small';
+  const inpFonte = document.getElementById('inp-camera-fonte');
+  const textoFonte = inpFonte ? inpFonte.value.trim() : '0';
+  const fonte = textoFonte || '0';
+  try { localStorage.setItem(CAMERA_FONTE_KEY, fonte); } catch (e) { /* ignora */ }
+  // Índice vira número; URL (http/rtsp/rtmp) vai como texto para o back-end.
+  const camera = /^\d+$/.test(fonte) ? Number(fonte) : fonte;
   const cfg = {
-    camera: 0,
+    camera,
     yolo_model: 'yoloe-26s-seg.pt',
-    midas_model: 'MiDaS_small',
-    conf: 0.12,
+    depth_model: depthModel,
+    conf: 0.30,
     imgsz: 640,
   };
   const r = await fetchApi('/configurar-camera', { method: 'POST', body: cfg });
@@ -1942,6 +2091,18 @@ document.addEventListener('click', () => {
 document.addEventListener('keydown', () => {
   if (audioCtx && audioCtx.state === 'suspended') garantirAudio();
 }, true);
+
+(function carregarFonteCameraSalva() {
+  const inp = document.getElementById('inp-camera-fonte');
+  if (!inp) return;
+  try {
+    const salvo = localStorage.getItem(CAMERA_FONTE_KEY);
+    if (salvo) inp.value = salvo;
+  } catch (e) { /* file:// pode bloquear localStorage */ }
+  inp.addEventListener('change', () => {
+    try { localStorage.setItem(CAMERA_FONTE_KEY, inp.value.trim()); } catch (e) { /* ignora */ }
+  });
+})();
 
 atualizarIndicadorAudio();
 atualizarStatusWs();

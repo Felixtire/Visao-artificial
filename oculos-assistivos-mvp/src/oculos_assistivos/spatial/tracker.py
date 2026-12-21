@@ -37,21 +37,60 @@ class Track:
     misses: int = 0
     distance_m: float = 0.0
     rel_proximity: float = 0.0
-    history: list[float] = field(default_factory=list)  # distance_m por frame
+    history: list[float] = field(default_factory=list)  # distance_m por frame (cru)
+    ema_alpha: float = 0.35  # suavização da distância para approaching
+    ema_history: list[float] = field(default_factory=list)  # distance_m suavizada
+
+    def registrar_distancia(self, distancia: float) -> None:
+        """Registra a distância crua e atualiza o histórico suavizado (EMA)."""
+        valor = float(distancia)
+        self.history.append(valor)
+        self.history = self.history[-10:]
+        if not self.ema_history:
+            ema = valor
+        else:
+            alpha = float(self.ema_alpha)
+            ema = alpha * valor + (1.0 - alpha) * self.ema_history[-1]
+        self.ema_history.append(ema)
+        self.ema_history = self.ema_history[-10:]
 
     @property
     def approaching(self) -> bool:
-        """True se a distância caiu consistentemente nas últimas amostras."""
-        if len(self.history) < 3:
+        """True se a distância suavizada (EMA) caiu de forma consistente.
+
+        Usa os últimos 3 valores suavizados (EMA) em vez de exigir queda
+        estritamente monotônica no valor cru: em modo métrico a profundidade
+        oscila alguns centímetros por frame e isso gerava alternância de
+        `approaching`. Exige queda líquida mínima (3 cm ou 2%, o maior) e
+        tolera uma pequena alta intermediária dentro da própria queda.
+        """
+        serie = self.ema_history if len(self.ema_history) >= 3 else self.history
+        if len(serie) < 3:
             return False
-        recent = self.history[-3:]
-        return recent[0] > recent[1] > recent[2]
+        recent = serie[-3:]
+        queda = float(recent[0] - recent[-1])
+        limiar = max(0.03, 0.02 * abs(float(recent[0])))
+        if queda < limiar:
+            return False
+        tolerancia = 0.35 * queda
+        return all(
+            float(recent[i + 1]) <= float(recent[i]) + tolerancia
+            for i in range(len(recent) - 1)
+        )
 
 
 class ObstacleTracker:
-    def __init__(self, iou_threshold: float = 0.3, max_misses: int = 5) -> None:
+    def __init__(
+        self,
+        iou_threshold: float = 0.3,
+        max_misses: int = 5,
+        ema_alpha: float = 0.35,
+    ) -> None:
         self.iou_threshold = iou_threshold
         self.max_misses = max_misses
+        if not (0.0 < ema_alpha <= 1.0):
+            raise ValueError("ema_alpha deve estar em (0, 1]")
+        self.ema_alpha = float(ema_alpha)
         self._tracks: dict[int, Track] = {}
         self._next_id = 1
 
@@ -94,8 +133,7 @@ class ObstacleTracker:
             tr.misses = 0
             tr.distance_m = obs.distance_m
             tr.rel_proximity = obs.rel_proximity
-            tr.history.append(obs.distance_m)
-            tr.history = tr.history[-10:]
+            tr.registrar_distancia(obs.distance_m)
             assigned.append((obs, tid))
             used_obs.add(oi)
             used_tracks.add(tid)
@@ -122,6 +160,8 @@ class ObstacleTracker:
                 distance_m=obs.distance_m,
                 rel_proximity=obs.rel_proximity,
                 history=[obs.distance_m],
+                ema_alpha=self.ema_alpha,
+                ema_history=[obs.distance_m],
             )
             assigned.append((obs, tid))
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .alerts import proximidade_relativa_pt
 from .obstacles import ObstacleObservation
 
 
@@ -20,6 +21,8 @@ class GridCell:
     distance_m: float
     confidence: float
     track_id: int | None
+    distance_is_metric: bool = False
+    rel_proximity: float = 0.0
 
 
 @dataclass
@@ -61,6 +64,8 @@ class LocalMap2D5:
                     distance_m=obs.distance_m,
                     confidence=obs.confidence,
                     track_id=track_id,
+                    distance_is_metric=obs.distance_is_metric,
+                    rel_proximity=obs.rel_proximity,
                 )
 
     def nearest_in_zone(self, zone: str) -> GridCell | None:
@@ -83,5 +88,11 @@ class LocalMap2D5:
             cell = self.nearest_in_zone(zone)
             if cell:
                 label = {"left": "esquerda", "center": "frente", "right": "direita"}[zone]
-                parts.append(f"{label}: {cell.class_name} a ~{cell.distance_m:.1f} m")
+                if cell.distance_is_metric:
+                    parts.append(
+                        f"{label}: {cell.class_name} a ~{cell.distance_m:.1f} m (aprox.)"
+                    )
+                else:
+                    quali = proximidade_relativa_pt(cell.rel_proximity)
+                    parts.append(f"{label}: {cell.class_name} {quali}")
         return "; ".join(parts) if parts else "Nenhum obstáculo mapeado."
