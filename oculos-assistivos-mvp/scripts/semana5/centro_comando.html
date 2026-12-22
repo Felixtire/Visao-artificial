@@ -869,6 +869,17 @@
         </div>
 
         <div class="select-group">
+          <label for="sel-camera-rotacao">Rotação da câmera:</label>
+          <select id="sel-camera-rotacao">
+            <option value="0">0° (normal)</option>
+            <option value="90">90° (girar para a direita)</option>
+            <option value="180">180° (de cabeça para baixo)</option>
+            <option value="270">270° (girar para a esquerda)</option>
+          </select>
+          <span class="hint" id="dica-camera-rotacao">Se o vídeo do celular aparecer deitado, escolha 90° ou 270° — ajusta na hora, mesmo com a câmera ativa, e corrige vídeo, detecções, profundidade, OCR, VLM e esquerda/direita.</span>
+        </div>
+
+        <div class="select-group">
           <label for="sel-depth">Profundidade:</label>
           <select id="sel-depth">
             <option value="dav2_small">Depth Anything V2 Small (relativo — padrão)</option>
@@ -950,6 +961,7 @@ const API = "http://127.0.0.1:8765";
 const WS_URL = "ws://127.0.0.1:8765/ws";
 const PCM_RATE = 24000;
 const CAMERA_FONTE_KEY = "oculos_camera_fonte";
+const CAMERA_ROTACAO_KEY = "oculos_camera_rotacao";
 const DICA_FONTE_CAMERA = "Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.";
 
 let nemotronConectado = false;
@@ -1863,6 +1875,13 @@ async function carregarStatus() {
       ? 'Fonte ativa: ' + (s.camera_fonte !== null && s.camera_fonte !== undefined ? s.camera_fonte : '(desconhecida)')
       : DICA_FONTE_CAMERA;
   }
+  // Rotação: com a câmera ativa o back-end é a fonte da verdade (fica editável ao vivo).
+  const selRot = document.getElementById('sel-camera-rotacao');
+  if (cameraAtiva && selRot && s.camera_rotacao !== undefined && s.camera_rotacao !== null
+      && document.activeElement !== selRot) {
+    selRot.value = String(s.camera_rotacao);
+    try { localStorage.setItem(CAMERA_ROTACAO_KEY, String(s.camera_rotacao)); } catch (e) { /* ignora */ }
+  }
 
   const btnApres = document.getElementById('btn-apresentacao');
   btnApres.disabled = nemotronConectado === false;
@@ -1960,11 +1979,15 @@ async function toggleCamera() {
   const inpFonte = document.getElementById('inp-camera-fonte');
   const textoFonte = inpFonte ? inpFonte.value.trim() : '0';
   const fonte = textoFonte || '0';
+  const selRot = document.getElementById('sel-camera-rotacao');
+  const rotacao = selRot ? Number(selRot.value) || 0 : 0;
   try { localStorage.setItem(CAMERA_FONTE_KEY, fonte); } catch (e) { /* ignora */ }
+  try { localStorage.setItem(CAMERA_ROTACAO_KEY, String(rotacao)); } catch (e) { /* ignora */ }
   // Índice vira número; URL (http/rtsp/rtmp) vai como texto para o back-end.
   const camera = /^\d+$/.test(fonte) ? Number(fonte) : fonte;
   const cfg = {
     camera,
+    camera_rotacao: rotacao,
     yolo_model: 'yoloe-26s-seg.pt',
     depth_model: depthModel,
     conf: 0.30,
@@ -1977,6 +2000,20 @@ async function toggleCamera() {
     toast(erro, 'err');
   } else {
     toast('Câmera iniciada. Aceite o pop-up de permissão, se aparecer.', 'ok');
+  }
+  carregarStatus();
+}
+
+async function alterarRotacaoCamera() {
+  const sel = document.getElementById('sel-camera-rotacao');
+  if (!sel) return;
+  const rot = Number(sel.value) || 0;
+  try { localStorage.setItem(CAMERA_ROTACAO_KEY, String(rot)); } catch (e) { /* ignora */ }
+  const r = await fetchApi('/rotacao-camera', { method: 'POST', body: { rotacao: rot } });
+  if (!r.ok) {
+    toast('Falha ao ajustar rotação: ' + (r.erro || ''), 'err');
+  } else if (cameraAtiva) {
+    toast('Rotação da câmera ajustada para ' + rot + '°.', 'info');
   }
   carregarStatus();
 }
@@ -2102,6 +2139,16 @@ document.addEventListener('keydown', () => {
   inp.addEventListener('change', () => {
     try { localStorage.setItem(CAMERA_FONTE_KEY, inp.value.trim()); } catch (e) { /* ignora */ }
   });
+})();
+
+(function carregarRotacaoCameraSalva() {
+  const sel = document.getElementById('sel-camera-rotacao');
+  if (!sel) return;
+  try {
+    const salvo = localStorage.getItem(CAMERA_ROTACAO_KEY);
+    if (salvo !== null) sel.value = salvo;
+  } catch (e) { /* file:// pode bloquear localStorage */ }
+  sel.addEventListener('change', alterarRotacaoCamera);
 })();
 
 atualizarIndicadorAudio();

@@ -215,4 +215,9 @@ class NemotronAgenteVoz:
         logger.info("Nemotron Agente de Voz desconectado.")
 
     def esta_conectado(self) -> bool:
-        return self.conectado
+        cliente = self._cliente
+        return bool(
+            self.conectado
+            and cliente is not None
+            and getattr(cliente, "_connected", True)
+        )

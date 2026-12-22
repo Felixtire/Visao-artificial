@@ -103,6 +103,33 @@ logging.basicConfig(
 )
 logger = logging.getLogger("back_end_guia")
 
+
+def _configurar_threads_inferencia() -> int:
+    """Limita threads do PyTorch/OpenMP para não travar captura e vídeo.
+
+    O padrão do PyTorch (10 threads OpenMP em espera ativa) ocupava quase
+    todos os núcleos e derrubava o loop ao vivo para ~5 FPS. Com 2 threads e
+    espera passiva a CPU fica livre para o leitor da câmera e o stream MJPEG.
+    Pode ser ajustado por OCULOS_TORCH_THREADS.
+    """
+    try:
+        n = int(os.environ.get("OCULOS_TORCH_THREADS", "2"))
+    except (TypeError, ValueError):
+        n = 2
+    n = max(1, min(n, max(1, os.cpu_count() or 2)))
+    for var, val in (
+        ("OMP_WAIT_POLICY", "PASSIVE"),
+        ("KMP_BLOCKTIME", "0"),
+        ("OMP_NUM_THREADS", str(n)),
+        ("MKL_NUM_THREADS", str(n)),
+        ("OPENBLAS_NUM_THREADS", str(n)),
+    ):
+        os.environ.setdefault(var, val)
+    return n
+
+
+_THREADS_INFERENCIA_PADRAO = _configurar_threads_inferencia()
+
 app = FastAPI(title="Centro de Comando — Óculos Assistivos")
 
 @app.on_event("startup")
@@ -153,6 +180,7 @@ class Estado:
     def __init__(self) -> None:
         self.camera_ativa = False
         self.camera_fonte: int | str | None = None
+        self.camera_rotacao: int = 0
         self.nemotron_conectado = False
         self.voz_falando = False
         self.captura_thread: Optional[threading.Thread] = None
@@ -164,6 +192,27 @@ class Estado:
         self.frame_atual: Optional[np.ndarray] = None
         self.frame_limpo: Optional[np.ndarray] = None
         self.frame_limpo_ts: float = 0.0
+        # Stream fluido: o leitor publica o quadro bruto mais recente e o
+        # processamento de IA roda em paralelo, anexando as últimas caixas.
+        self.preview_lock = threading.Lock()
+        self.preview_versao: int = 0
+        self.frame_camera: Optional[np.ndarray] = None
+        self.frame_camera_seq: int = 0
+        self.frame_camera_ts: float = 0.0
+        self.camera_fps: float = 0.0
+        self.fps_ia: float = 0.0
+        self.frame_camera_sessao: int = 0
+        self.tempos_ms: dict = {}
+        self.ultimas_anotacoes: list = []
+        self.ultimo_resumo_mapa: str = ""
+        self.ultimo_alerta_preview: Optional[str] = None
+        self._novo_frame_event = threading.Event()
+        # Memória do destino pedido ("chegar na porta") e últimas detecções
+        # estáveis para orientar passo a passo sem inventar localização.
+        self.ultimos_obstaculos: list = []
+        self.destino_ativo: Optional[dict] = None
+        self.destino_ativo_ts: float = 0.0
+        self.guia_destino: Optional[str] = None
         self.ultimo_alerta: Optional[str] = None
         self.descricao_camera: Optional[str] = None
         self.orientacao_caminho: Optional[str] = None
@@ -384,12 +433,12 @@ def _resumo_profundidade_movimento_contexto() -> list[str]:
 
 
 def _resolver_depth_every(valor) -> int:
-    """Intervalo de inferência de profundidade (1 = todo frame)."""
-    bruto = valor if valor is not None else os.environ.get("OCULOS_DEPTH_EVERY", "1")
+    """Intervalo de inferência de profundidade (1 = todo frame; padrão 2)."""
+    bruto = valor if valor is not None else os.environ.get("OCULOS_DEPTH_EVERY", "2")
     try:
         n = int(bruto)
     except (TypeError, ValueError):
-        n = 1
+        n = 2
     return max(1, min(6, n))
 
 
@@ -520,6 +569,224 @@ def _normalizar_texto(texto: str) -> str:
     return re.sub(r"\s+", " ", texto).strip()
 
 
+# ============================================================
+# Orientação até um destino pedido ("preciso chegar na porta")
+# ============================================================
+_DESTINO_TTL_S = 180.0
+
+_ALIASES_DESTINO_EXTRA: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("porta", "porta", ("door",)),
+    ("portao", "portão", ("door",)),
+    ("saida", "saída", ("door",)),
+    ("entrada", "entrada", ("door",)),
+    ("banheiro", "banheiro", ("toilet",)),
+    ("mesa", "mesa", ("dining table", "desk")),
+    ("tv", "televisão", ("tv",)),
+)
+
+
+def _montar_destinos_conhecidos() -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Mapa (texto normalizado -> rótulo pt-BR, classes do detector)."""
+    mapa: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for chave, rotulo, classes in _ALIASES_DESTINO_EXTRA:
+        mapa[chave] = (rotulo, tuple(classes))
+    for classe in CLASSES_OCULOS:
+        rotulo = class_pt(classe)
+        chave = _normalizar_texto(rotulo)
+        if chave and chave not in mapa:
+            mapa[chave] = (rotulo, (classe,))
+        chave_en = _normalizar_texto(classe)
+        if chave_en and chave_en not in mapa:
+            mapa[chave_en] = (rotulo, (classe,))
+    for chave in list(mapa):
+        if not chave.endswith("s"):
+            mapa.setdefault(chave + "s", mapa[chave])
+    return mapa
+
+
+_DESTINOS_CONHECIDOS = _montar_destinos_conhecidos()
+_DESTINO_RE = re.compile(
+    r"\b(?:"
+    + "|".join(
+        re.escape(chave)
+        for chave in sorted(_DESTINOS_CONHECIDOS, key=len, reverse=True)
+    )
+    + r")\b"
+)
+
+_INTENCAO_DESTINO_RE = re.compile(
+    r"\b(?:"
+    r"chegar|chego|chegue|chegando|"
+    r"ir para|ir ate|ir pra|ir na|ir no|ir ao|"
+    r"vou para|vou ate|vou pra|vou na|vou no|vou ao|"
+    r"vamos para|vamos ate|vamos pra|vamos na|vamos no|vamos ao|"
+    r"quero ir|preciso ir|quero chegar|preciso chegar|"
+    r"levar|leve|leva|guiar|guie|me guia|me leve|me leva|"
+    r"me acompanhe|me acompanha|"
+    r"dirigir|dirija|encaminhar|encaminhe|"
+    r"caminho|para onde|onde fica|onde esta|onde e|"
+    r"como chego|como vou|como faco para chegar|"
+    r"cade|kade|"
+    r"me ajude a andar|me ajuda a andar|me ajude a chegar|me ajuda a chegar|"
+    r"preciso andar|quero andar|preciso caminhar|quero caminhar|"
+    r"quero encontrar|preciso encontrar|quero achar|preciso achar|"
+    r"quero passar|preciso passar|"
+    r"estou indo para|to indo para|destino"
+    r")\b"
+)
+
+_CONTINUACAO_DESTINO_RE = re.compile(
+    r"^(?:e agora(?: o que (?:eu )?faco| o que faco)?|e depois|e ai|e entao|"
+    r"continue|continua|siga|segue|proximo passo|qual o proximo passo|"
+    r"para onde(?: eu)?(?: vou| ir)?(?: agora)?|qual o caminho|"
+    r"me guie|me guia|me guie agora|como sigo|como continuo|"
+    r"me ajude|me ajuda|"
+    r"o que (?:eu )?faco agora|fala|fale|pode falar|me diz|me diga|"
+    r"tem algo no caminho|tem obstaculo|tem algum obstaculo|"
+    r"posso seguir|e a porta|e agora matt|e agora mate|guia)$"
+)
+
+_FIM_DESTINO_RE = re.compile(
+    r"^(?:cheguei|ja cheguei|acabei|terminei|chega|pare|para|pode parar|"
+    r"parar|cancelar|cancela|esquece|esquecer|esquece isso|desisti|"
+    r"nao quero mais|acabou|pronto)"
+    r"(?:\s+(?:aqui|isso|ja|obrigado|obrigada|por favor|de chegar|"
+    r"na porta|o destino))?$"
+)
+
+
+def detectar_destino_pedido(
+    texto: str, ativo: Optional[dict] = None
+) -> Optional[dict]:
+    """Detecta pedido de destino ou continuação (ex.: "chegar na porta").
+
+    Retorna:
+    - ``{"chave", "rotulo", "classes"}`` quando há destino novo ou continuação
+      de um destino ativo;
+    - ``{"limpar": True}`` quando a pessoa encerra o trajeto ("cheguei",
+      "pare", "cancelar");
+    - ``None`` quando a fala não pede orientação por destino.
+    """
+    norm = _normalizar_texto(texto)
+    if not norm:
+        return None
+    if _FIM_DESTINO_RE.match(norm):
+        return {"limpar": True}
+
+    ativo_valido = (
+        dict(ativo)
+        if isinstance(ativo, dict)
+        and ativo.get("rotulo")
+        and ativo.get("classes") is not None
+        else None
+    )
+    achado = _DESTINO_RE.search(norm)
+    tem_intencao = bool(_INTENCAO_DESTINO_RE.search(norm))
+    continuacao = bool(_CONTINUACAO_DESTINO_RE.match(norm))
+
+    if achado is not None:
+        if not (tem_intencao or continuacao):
+            return None
+        rotulo, classes = _DESTINOS_CONHECIDOS[achado.group(0)]
+        return {
+            "chave": achado.group(0),
+            "rotulo": rotulo,
+            "classes": list(classes),
+        }
+
+    if (continuacao or tem_intencao) and ativo_valido is not None:
+        return ativo_valido
+    return None
+
+
+def descrever_destino(destino: Optional[dict], obstaculos) -> Optional[str]:
+    """Frase de condução até o destino usando só o que a câmera observou.
+
+    Quando o destino não aparece na lista estável de obstáculos, declara isso
+    e orienta a procurar girando devagar, sem inventar direção. Quando aparece,
+    informa zona e proximidade aproximadas, cita obstáculos na mesma direção e
+    sugere um próximo passo gradual com bengala/cão-guia.
+    """
+    if not isinstance(destino, dict) or not destino.get("rotulo"):
+        return None
+    rotulo = str(destino.get("rotulo"))
+    classes = {str(c) for c in (destino.get("classes") or [])}
+    obstaculos = list(obstaculos or [])
+    encontrados = [
+        o for o in obstaculos if str(getattr(o, "class_name", "")) in classes
+    ]
+    if not encontrados:
+        return (
+            f"Destino pedido: {rotulo}. A câmera não identificou esse destino na "
+            "imagem atual (pode estar fora do enquadramento ou não ter sido "
+            "reconhecido). Próximo passo aproximado: oriente a girar devagar o "
+            "corpo e a câmera para um lado e para o outro, com passos curtos e "
+            "bengala ou cão-guia, e perguntar de novo; se a orientação de caminho "
+            "indicar uma direção com mais espaço aparente, ela pode ser mencionada "
+            "como pista aproximada."
+        )
+    alvo = min(
+        encontrados,
+        key=lambda o: (float(o.distance_m), -float(getattr(o, "confidence", 0.0))),
+    )
+    zona = str(getattr(alvo, "zone", "center"))
+    zona_txt = zone_pt(zona)
+    partes = [
+        f"Destino pedido: {rotulo}.",
+        f"Destino encontrado pela câmera: {rotulo}, {zona_txt}, "
+        f"{proximidade_pt(alvo)}.",
+    ]
+    mesma_zona = sorted(
+        (o for o in obstaculos if getattr(o, "zone", None) == zona and o is not alvo),
+        key=lambda o: float(o.distance_m),
+    )
+    if mesma_zona:
+        itens = [
+            f"{class_pt(o.class_name)} ({proximidade_pt(o)})"
+            for o in mesma_zona[:2]
+        ]
+        partes.append(
+            f"Também na mesma direção ({zona_txt}): " + "; ".join(itens) + "."
+        )
+    if zona == "left":
+        acao = "gire devagar o corpo para a esquerda e avance em passos curtos"
+    elif zona == "right":
+        acao = "gire devagar o corpo para a direita e avance em passos curtos"
+    else:
+        acao = "avance em passos curtos na direção da frente"
+    partes.append(
+        f"Próximo passo aproximado: {acao}, confirmando cada passo com a bengala "
+        "ou cão-guia; depois peça nova orientação."
+    )
+    return " ".join(partes)
+
+
+def _obter_destino_ativo(agora: Optional[float] = None) -> Optional[dict]:
+    """Retorna o destino pedido se ainda estiver dentro do tempo de validade."""
+    destino = estado.destino_ativo
+    if not isinstance(destino, dict) or not destino.get("rotulo"):
+        return None
+    ts = float(getattr(estado, "destino_ativo_ts", 0.0) or 0.0)
+    if ((time.time() if agora is None else agora) - ts) > _DESTINO_TTL_S:
+        return None
+    return destino
+
+
+_REGRA_CONDUCAO_DESTINO = (
+    "Condução a destino: quando o usuário pedir para chegar, ir ou ser guiado "
+    "até um destino, responda em até 3 frases curtas usando somente a "
+    "'Orientação para o destino' e a 'Orientação aproximada de caminho'. Se o "
+    "destino foi encontrado, diga onde está (zona e proximidade) e dê o próximo "
+    "passo prático e gradual indicado, citando obstáculos na mesma direção. Se "
+    "não foi encontrado, diga que não o identificou na imagem atual, não invente "
+    "sua localização e oriente a girar devagar o corpo e a câmera para os lados "
+    "e perguntar de novo, mencionando a direção com mais espaço aparente apenas "
+    "como pista aproximada. Sempre deixe claro que é aproximado e use bengala ou "
+    "cão-guia; nunca diga que o caminho está livre, é seguro, que pode seguir ou "
+    "atravessar."
+)
+
+
 def _pergunta_visual(texto: str) -> bool:
     """Heurística: a pergunta pede informação que só a imagem responde?"""
     return bool(_TERMOS_VISUAIS_RE.search(_normalizar_texto(texto)))
@@ -626,6 +893,15 @@ def _montar_texto_com_contexto(
                 "- Orientação aproximada de caminho pela câmera: "
                 f"{estado.orientacao_caminho}"
             )
+        destino = _obter_destino_ativo(agora)
+        if destino is not None:
+            guia_destino = estado.guia_destino or descrever_destino(
+                destino, getattr(estado, "ultimos_obstaculos", []) or []
+            )
+            linhas.append(f"- Pedido de destino ativo: {destino['rotulo']}.")
+            if guia_destino:
+                linhas.append(f"- Orientação para o destino: {guia_destino}")
+            linhas.append(f"- Regra: {_REGRA_CONDUCAO_DESTINO}")
     if descricao_vlm:
         linhas.append(
             "- Cores, roupas, textos, expressões e aparência: use somente o "
@@ -675,17 +951,23 @@ class ComandoFalar(BaseModel):
     texto: str
     voice_id: Optional[str] = None
 
+class RotacaoCamera(BaseModel):
+    # Graus no sentido horário: 0, 90, 180 ou 270.
+    rotacao: int | str = 0
+
 class ApresentacaoReq(BaseModel):
     voice_id: Optional[str] = None
 
 class ConfigCamera(BaseModel):
     # Índice de webcam (0, 1...) ou URL de celular (http(s)://, rtsp://, rtmp://).
     camera: int | str = 0
+    # Graus no sentido horário: 0, 90, 180 ou 270 (corrige celular em pé/deitado).
+    camera_rotacao: int | str = 0
     yolo_model: str = "yoloe-26s-seg.pt"
     depth_model: Optional[str] = None
     midas_model: Optional[str] = None  # compatibilidade com clientes antigos
     depth_device: Optional[str] = None
-    depth_every: Optional[int] = None  # 1 = todo frame; env OCULOS_DEPTH_EVERY
+    depth_every: Optional[int] = None  # 1 = todo frame; padrão 2; env OCULOS_DEPTH_EVERY
     camera_fov_h: Optional[float] = None  # graus; env OCULOS_CAMERA_FOV_H
     autoescala_relativa: bool = False  # opcional p/ modelos relativos (scale.py)
     conf: float = 0.30
@@ -726,6 +1008,41 @@ def normalizar_fonte_camera(valor: int | str | None) -> int | str:
     )
 
 
+_CAMERA_ROTACOES_VALIDAS = (0, 90, 180, 270)
+
+
+def normalizar_rotacao_camera(valor: int | str | None) -> int:
+    """Valida rotação da câmera em graus no sentido horário (0/90/180/270)."""
+    if valor is None:
+        return 0
+    if isinstance(valor, bool):
+        raise ValueError(
+            "Rotação de câmera inválida. Use 0, 90, 180 ou 270 graus."
+        )
+    try:
+        rotacao = int(str(valor).strip())
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Rotação de câmera inválida. Use 0, 90, 180 ou 270 graus."
+        ) from None
+    if rotacao not in _CAMERA_ROTACOES_VALIDAS:
+        raise ValueError(
+            "Rotação de câmera inválida. Use 0, 90, 180 ou 270 graus."
+        )
+    return rotacao
+
+
+def aplicar_rotacao_camera(frame, rotacao: int):
+    """Gira o frame antes de detecção, profundidade, OCR e VLM."""
+    if rotacao == 90:
+        return cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    if rotacao == 180:
+        return cv2.rotate(frame, cv2.ROTATE_180)
+    if rotacao == 270:
+        return cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    return frame
+
+
 def _abrir_captura_camera(fonte: int | str):
     """Abre webcam local (DirectShow) ou stream de celular (URL via FFmpeg)."""
     if isinstance(fonte, int):
@@ -749,12 +1066,150 @@ def _abrir_captura_camera(fonte: int | str):
         cap.release()
     return None
 
+def _compor_preview(
+    frame,
+    anotacoes=None,
+    fps: float = 0.0,
+    resumo: str = "",
+    alerta: Optional[str] = None,
+):
+    """Desenha caixas/legendas e FPS sobre uma cópia do quadro bruto."""
+    if frame is None:
+        return None
+    saida = frame.copy()
+    h, w = saida.shape[:2]
+    for item in anotacoes or []:
+        try:
+            x1, y1, x2, y2, rotulo = item
+            x1 = max(0, min(w - 1, int(x1)))
+            y1 = max(0, min(h - 1, int(y1)))
+            x2 = max(0, min(w - 1, int(x2)))
+            y2 = max(0, min(h - 1, int(y2)))
+        except (TypeError, ValueError):
+            continue
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cv2.rectangle(saida, (x1, y1), (x2, y2), (0, 220, 0), 1, cv2.LINE_AA)
+        ty = y1 - 6 if y1 > 16 else min(h - 4, y1 + 16)
+        cv2.putText(
+            saida, str(rotulo)[:28], (x1, ty), cv2.FONT_HERSHEY_SIMPLEX,
+            0.42, (0, 220, 0), 1, cv2.LINE_AA,
+        )
+    resumo = str(resumo or "").strip()
+    texto = f"FPS {float(fps or 0.0):.1f}" + (f" | {resumo}" if resumo else "")
+    cv2.putText(
+        saida, texto[:64], (10, 26), cv2.FONT_HERSHEY_SIMPLEX,
+        0.55, (0, 255, 0), 2, cv2.LINE_AA,
+    )
+    if alerta:
+        cv2.putText(
+            saida, str(alerta)[:72], (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX,
+            0.5, (0, 0, 255), 2, cv2.LINE_AA,
+        )
+    return saida
+
+
+def _loop_leitura_camera(cap, fonte_camera) -> None:
+    """Lê a câmera continuamente e publica o quadro bruto mais recente.
+
+    Fica separado da inferência para o vídeo acompanhar a taxa da câmera
+    (ex.: 30 FPS) mesmo quando YOLOE + profundidade processam um pouco mais
+    devagar; a IA sempre consome o quadro mais fresco, sem fila atrasada.
+
+    Se o stream parar de entregar quadros (ex.: DroidCam/MSMF após bloquear o
+    celular), tenta reabrir a fonte automaticamente em vez de ficar preso em
+    leituras falhas repetidas.
+    """
+    contagem = 0
+    inicio = time.perf_counter()
+    ultimo_sucesso = time.monotonic()
+    proxima_tentativa = 0.0
+    ultimo_log_reabertura = 0.0
+    try:
+        while not estado._stop_event.is_set():
+            agora_mono = time.monotonic()
+            if agora_mono - ultimo_sucesso > 0.8:
+                # Sem quadros novos: zera o FPS exibido e tenta reabrir a fonte
+                # em intervalos de 2 s, sem imprimir avisos em excesso.
+                with estado.preview_lock:
+                    estado.camera_fps = 0.0
+                if agora_mono >= proxima_tentativa:
+                    proxima_tentativa = agora_mono + 2.0
+                    if agora_mono - ultimo_log_reabertura >= 8.0:
+                        log(
+                            "Stream da câmera parou; tentando reabrir a fonte...",
+                            "cam",
+                        )
+                        ultimo_log_reabertura = agora_mono
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+                    novo = _abrir_captura_camera(fonte_camera)
+                    if novo is not None and novo.isOpened():
+                        cap = novo
+                        inicio = time.perf_counter()
+                        contagem = 0
+                        ultimo_sucesso = time.monotonic()
+                        log("Câmera reaberta após queda do stream", "cam")
+                    else:
+                        if novo is not None:
+                            try:
+                                novo.release()
+                            except Exception:
+                                pass
+                        time.sleep(0.2)
+                else:
+                    time.sleep(0.05)
+                continue
+            ret, frame = cap.read()
+            if not ret or frame is None:
+                time.sleep(0.02)
+                continue
+            ultimo_sucesso = time.monotonic()
+            rotacao = estado.camera_rotacao
+            if rotacao:
+                frame = aplicar_rotacao_camera(frame, rotacao)
+            agora = time.time()
+            contagem += 1
+            if contagem == 1 or contagem % 15 == 0:
+                decorrido = time.perf_counter() - inicio
+                if decorrido > 0.05:
+                    estado.camera_fps = contagem / decorrido
+            with estado.preview_lock:
+                estado.frame_camera = frame
+                estado.frame_camera_seq += 1
+                estado.frame_camera_ts = agora
+            # Quadro limpo (sem anotações) para OCR/VLM sob demanda.
+            estado.frame_limpo = frame
+            estado.frame_limpo_ts = agora
+            estado._novo_frame_event.set()
+    finally:
+        try:
+            cap.release()
+        except Exception:
+            pass
+
 # ============================================================
 # Pipeline de captura (roda em thread separada)
 # ============================================================
 def _loop_captura(config: ConfigCamera) -> None:
-    """Thread principal: câmera + YOLOE + profundidade + pipeline espacial + Nemotron."""
+    """Thread de IA: YOLOE + profundidade + pipeline espacial sobre o quadro mais fresco."""
+    threads_inferencia = _configurar_threads_inferencia()
     import torch
+
+    try:
+        torch.set_num_threads(threads_inferencia)
+    except Exception:
+        pass
+    try:
+        torch.set_num_interop_threads(1)
+    except Exception:
+        pass
+    try:
+        cv2.setNumThreads(max(1, min(threads_inferencia, 4)))
+    except Exception:
+        pass
 
     modelo_depth = resolver_nome_modelo(config.depth_model, config.midas_model)
     depth_device = config.depth_device or os.environ.get("OCULOS_DEPTH_DEVICE", "auto")
@@ -859,6 +1314,8 @@ def _loop_captura(config: ConfigCamera) -> None:
     )
 
     log(f"Abrindo fonte de câmera: {fonte_camera}")
+    if estado.camera_rotacao:
+        log(f"Rotação da câmera aplicada: {estado.camera_rotacao}°")
     cap = _abrir_captura_camera(fonte_camera)
     if cap is None or not cap.isOpened():
         if cap is not None:
@@ -873,12 +1330,31 @@ def _loop_captura(config: ConfigCamera) -> None:
         return
 
     log("Câmera aberta. Iniciando captura...")
-    threading.Thread(
-        target=estado.vlm.aquecer, daemon=True, name="vlm-prewarm"
-    ).start()
+    # O VLM (Ollama) não é pré-carregado ao abrir a câmera: em CPU ele disputa
+    # núcleos com YOLOE/profundidade e só é necessário em perguntas visuais.
+    estado.camera_fps = 0.0
+    estado.fps_ia = 0.0
+    estado.tempos_ms = {}
+    estado._novo_frame_event.clear()
+    with estado.preview_lock:
+        estado.frame_camera = None
+        estado.frame_camera_seq = 0
+        estado.frame_camera_ts = 0.0
+        estado.frame_camera_sessao = getattr(estado, "frame_camera_sessao", 0) + 1
+        estado.ultimas_anotacoes = []
+        estado.ultimo_resumo_mapa = ""
+        estado.ultimo_alerta_preview = None
+        estado.preview_versao += 1
+    leitor_camera = threading.Thread(
+        target=_loop_leitura_camera, args=(cap, fonte_camera), daemon=True, name="camera-reader"
+    )
+    leitor_camera.start()
+    ultimo_seq_visto = 0
     frame_id = 0
     memoria_deteccoes: dict = {}
-    start = time.perf_counter()
+    ultimas_deteccoes: list[Detection] = []
+    tempos_ms = {"yolo": 0.0, "depth": 0.0, "pipeline": 0.0, "caminho": 0.0, "total": 0.0}
+    amostras_fps: deque = deque(maxlen=20)
     filtro_temporal = TemporalDepthFilter(alpha=0.6)
     suavizador = SuavizadorDeteccoes() if smooth_ativo() else None
     if suavizador is not None:
@@ -898,48 +1374,70 @@ def _loop_captura(config: ConfigCamera) -> None:
 
     try:
         while not estado._stop_event.is_set():
-            ret, frame = cap.read()
-            if not ret:
-                time.sleep(0.01)
+            estado._novo_frame_event.wait(timeout=0.25)
+            estado._novo_frame_event.clear()
+            with estado.preview_lock:
+                seq_atual = estado.frame_camera_seq
+                frame = estado.frame_camera
+            if frame is None or seq_atual == ultimo_seq_visto:
                 continue
-
-            # Guarda uma cópia limpa (sem anotações) para o VLM sob demanda.
-            estado.frame_limpo = frame.copy()
-            estado.frame_limpo_ts = time.time()
+            ultimo_seq_visto = seq_atual
             if frame_id % 15 == 0:
                 estado.qualidade_status = avaliar_qualidade(frame)
 
             ts = time.perf_counter()
-            results = yolo(frame, conf=conf_deteccao, imgsz=config.imgsz, verbose=False)
-            detections: list[Detection] = []
-            for result in results:
-                boxes = result.boxes
-                if boxes is None:
-                    continue
-                for box in boxes:
-                    cls_id = int(box.cls[0])
-                    detections.append(
-                        Detection(
-                            frame_id=frame_id,
-                            timestamp=ts,
-                            class_id=cls_id,
-                            class_name=yolo.names[cls_id],
-                            confidence=float(box.conf[0]),
-                            x1=float(box.xyxy[0][0]),
-                            y1=float(box.xyxy[0][1]),
-                            x2=float(box.xyxy[0][2]),
-                            y2=float(box.xyxy[0][3]),
+            inicio_loop = ts
+            # Escalonamento opcional: com depth_every=2, frames pares rodam só
+            # profundidade e ímpares só YOLOE. Cada modelo fica em ~metade do
+            # custo por frame e a IA acompanha melhor os ~30 FPS da câmera.
+            faz_depth = (frame_id % depth_every == 0) or ultimo_depth_frame is None
+            faz_yolo = (
+                depth_every <= 1
+                or not ultimas_deteccoes
+                or not faz_depth
+            )
+            t_yolo = time.perf_counter()
+            if faz_yolo:
+                results = yolo(
+                    frame, conf=conf_deteccao, imgsz=config.imgsz, verbose=False
+                )
+                detections: list[Detection] = []
+                for result in results:
+                    boxes = result.boxes
+                    if boxes is None:
+                        continue
+                    for box in boxes:
+                        cls_id = int(box.cls[0])
+                        detections.append(
+                            Detection(
+                                frame_id=frame_id,
+                                timestamp=ts,
+                                class_id=cls_id,
+                                class_name=yolo.names[cls_id],
+                                confidence=float(box.conf[0]),
+                                x1=float(box.xyxy[0][0]),
+                                y1=float(box.xyxy[0][1]),
+                                x2=float(box.xyxy[0][2]),
+                                y2=float(box.xyxy[0][3]),
+                            )
                         )
-                    )
 
-            if suavizador is not None and detections:
-                detections = suavizador.suavizar(detections, frame_id)
+                if suavizador is not None and detections:
+                    detections = suavizador.suavizar(detections, frame_id)
+                ultimas_deteccoes = detections
+                yolo_gasto_ms = (time.perf_counter() - t_yolo) * 1000.0
+            else:
+                detections = ultimas_deteccoes
+                yolo_gasto_ms = 0.0
 
             depth_novo = False
             estimativa_escala = None
-            if frame_id % depth_every == 0 or ultimo_depth_frame is None:
+            depth_gasto_ms = 0.0
+            if faz_depth:
                 try:
+                    t_depth = time.perf_counter()
                     depth_frame = depth_source.ler(frame, ts)
+                    depth_gasto_ms = (time.perf_counter() - t_depth) * 1000.0
                 except Exception as exc:
                     log(f"Falha na inferência de profundidade ({nome_depth}): {exc}", "erro")
                     if nome_depth == "midas_small":
@@ -1031,6 +1529,17 @@ def _loop_captura(config: ConfigCamera) -> None:
             obstaculos_estaveis = _atualizar_memoria_deteccoes(
                 memoria_deteccoes, result_pipe.obstacles, frame_id, time.monotonic()
             )
+            estado.ultimos_obstaculos = obstaculos_estaveis
+            if estado.destino_ativo is not None:
+                destino_valido = _obter_destino_ativo()
+                if destino_valido is None:
+                    estado.destino_ativo = None
+                    estado.destino_ativo_ts = 0.0
+                    estado.guia_destino = None
+                else:
+                    estado.guia_destino = descrever_destino(
+                        destino_valido, obstaculos_estaveis
+                    )
 
             geometria = ultima_geometria if eh_metrico else None
             geometria_dict = ultimo_geometria_dict if eh_metrico else None
@@ -1068,7 +1577,10 @@ def _loop_captura(config: ConfigCamera) -> None:
                     if agora - ultimo_aviso_mov >= 10.0:
                         log(f"Falha na análise de movimento: {exc}", "erro")
                         ultimo_aviso_mov = agora
-                estado.depth_visual = _gerar_visual_profundidade(depth_frame)
+                # Mini-mapa de profundidade (/depth_feed) não precisa da taxa
+                # máxima da IA; gerar a cada 2 atualizações de profundidade.
+                if frame_id % (depth_every * 2) == 0:
+                    estado.depth_visual = _gerar_visual_profundidade(depth_frame)
 
             estado.depth_status = {
                 "modelo": depth_frame.source,
@@ -1100,39 +1612,68 @@ def _loop_captura(config: ConfigCamera) -> None:
                 }
 
             estado.descricao_camera = _descrever_cena(obstaculos_estaveis)
-            estado.orientacao_caminho = _descrever_caminho(
-                depth_frame, obstaculos_estaveis, geometria=geometria
-            )
+            caminho_gasto_ms = 0.0
+            if (
+                estado.orientacao_caminho is None
+                or frame_id % max(2, depth_every) == 0
+            ):
+                t_caminho = time.perf_counter()
+                estado.orientacao_caminho = _descrever_caminho(
+                    depth_frame, obstaculos_estaveis, geometria=geometria
+                )
+                caminho_gasto_ms = (time.perf_counter() - t_caminho) * 1000.0
             estado.camera_frame_ts = time.time()
 
-            # Guarda frame com anotacoes para o video_feed
-            annotated = results[0].plot()
-            estado.frame_atual = annotated
-
             # Processa alertas — apenas log, não dispara TTS automaticamente.
-            # O guia só fala quando o usuário solicita (apresentação ou pergunta via microfone/texto).
+            # O guia só fala quando o usuário solicita (apresentação, microfone ou pergunta via texto).
             for ev, msg in result_pipe.alerts:
                 adicionar_alerta(msg)
+            alerta_preview = result_pipe.alerts[-1][1] if result_pipe.alerts else None
 
-            # Overlay FPS no frame
-            elapsed = time.perf_counter() - start
-            fps = frame_id / elapsed if elapsed > 0 else 0.0
-            cv2.putText(
-                annotated,
-                f"FPS {fps:.1f} | {result_pipe.map_summary}",
-                (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2,
-            )
-            if result_pipe.alerts:
-                cv2.putText(
-                    annotated,
-                    result_pipe.alerts[-1][1][:80],
-                    (10, annotated.shape[0] - 20),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2,
+            # Anotações leves para o preview (o stream compõe sobre o quadro bruto
+            # mais recente, mantendo o vídeo fluido entre inferências).
+            anotacoes = [
+                (
+                    int(d.x1), int(d.y1), int(d.x2), int(d.y2),
+                    f"{class_pt(d.class_name)} {float(d.confidence):.2f}",
                 )
-            estado.frame_atual = annotated
+                for d in detections
+            ]
+            agora_loop = time.perf_counter()
+            total_gasto_ms = (agora_loop - inicio_loop) * 1000.0
+            pipeline_gasto_ms = max(
+                0.0,
+                total_gasto_ms - yolo_gasto_ms - depth_gasto_ms - caminho_gasto_ms,
+            )
+            for chave, valor in (
+                ("yolo", yolo_gasto_ms),
+                ("depth", depth_gasto_ms),
+                ("pipeline", pipeline_gasto_ms),
+                ("caminho", caminho_gasto_ms),
+                ("total", total_gasto_ms),
+            ):
+                anterior = float(tempos_ms.get(chave, valor))
+                tempos_ms[chave] = round(anterior * 0.8 + valor * 0.2, 2)
+            estado.tempos_ms = dict(tempos_ms)
+            amostras_fps.append(agora_loop)
+            if len(amostras_fps) >= 2:
+                janela = amostras_fps[-1] - amostras_fps[0]
+                if janela > 0.02:
+                    estado.fps_ia = (len(amostras_fps) - 1) / janela
+            resumo_mapa = str(result_pipe.map_summary or "")
+            with estado.preview_lock:
+                estado.ultimas_anotacoes = anotacoes
+                estado.ultimo_resumo_mapa = resumo_mapa
+                estado.ultimo_alerta_preview = alerta_preview
+                estado.preview_versao += 1
 
             frame_id += 1
     finally:
+        estado._stop_event.set()
+        try:
+            leitor_camera.join(timeout=1.5)
+        except Exception:
+            pass
         cap.release()
         cv2.destroyAllWindows()
         estado.camera_ativa = False
@@ -1144,6 +1685,19 @@ def _loop_captura(config: ConfigCamera) -> None:
         estado.motion_status = {}
         estado.depth_visual = None
         estado.qualidade_status = None
+        estado.ultimos_obstaculos = []
+        estado.guia_destino = None
+        estado.frame_atual = None
+        estado.tempos_ms = {}
+        with estado.preview_lock:
+            estado.frame_camera = None
+            estado.frame_camera_ts = 0.0
+            estado.ultimas_anotacoes = []
+            estado.ultimo_resumo_mapa = ""
+            estado.ultimo_alerta_preview = None
+            estado.camera_fps = 0.0
+            estado.fps_ia = 0.0
+            estado.preview_versao += 1
         log("Captura encerrada.")
 
 # ============================================================
@@ -1158,21 +1712,92 @@ def root():
         "<code>/depth_feed</code>, <code>/alertas</code>, <code>/logs</code>, "
         "<code>POST /conectar</code>, <code>POST /desconectar</code>, "
         "<code>POST /falar</code>, <code>POST /ler</code>, "
-        "<code>POST /configurar-camera</code>, "
+        "<code>POST /configurar-camera</code>, <code>POST /rotacao-camera</code>, "
         "<code>WS /ws/mic</code>.</p>"
         "</body></html>"
     )
+
+def _agente_vivo(agente) -> bool:
+    """True se o agente existe e a sessão WebSocket com o Nemotron está ativa."""
+    if agente is None:
+        return False
+    try:
+        if hasattr(agente, "esta_conectado"):
+            return bool(agente.esta_conectado())
+    except Exception:
+        return False
+    return True
+
+
+def _criar_agente_nemotron() -> NemotronAgenteVoz:
+    """Cria e conecta um novo agente de voz (usado em /conectar e reconexão)."""
+    agente = NemotronAgenteVoz(
+        base_url="wss://localhost:7860/v1",
+        pipeline_mode="generic-assistant",
+        prompt_key="guiado_ptbr",
+        voice_id="Magpie-Multilingual.pt-BR.Female",
+        tts_language="pt-BR",
+    )
+    # O callback precisa estar registrado ANTES de conectar para que a
+    # saudação inicial (welcome) e os primeiros deltas de áudio não se percam.
+    agente.set_event_callback(_evento_nemotron)
+    if not agente.conectar():
+        try:
+            agente.desconectar()
+        except Exception:
+            pass
+        raise RuntimeError("Falha ao conectar Nemotron (veja os logs)")
+    return agente
+
+
+def _preparar_agente_fala():
+    """Retorna o agente pronto para falar; se a sessão caiu, reconecta uma vez."""
+    agente = estado.agente
+    if agente is None:
+        return None
+    if _agente_vivo(agente):
+        return agente
+    log("Sessão do Nemotron caiu; reconectando automaticamente...", "voz")
+    try:
+        agente.desconectar()
+    except Exception:
+        pass
+    try:
+        novo = _criar_agente_nemotron()
+    except Exception as exc:
+        estado.agente = None
+        estado.nemotron_conectado = False
+        log(f"Falha ao reconectar Nemotron: {exc}", "erro")
+        return None
+    estado.agente = novo
+    estado.nemotron_conectado = True
+    log(f"Nemotron Agente de Voz reconectado (voz: {novo.voice_id})", "ok")
+    return novo
+
 
 @app.get("/status")
 def status():
     depth_info = dict(estado.depth_status)
     geometry_info = depth_info.get("geometry")
+    destino_valido = _obter_destino_ativo()
     return JSONResponse({
         "camera_ativa": estado.camera_ativa,
         "camera_fonte": (
             estado.camera_fonte if estado.camera_ativa else None
         ),
-        "nemotron_conectado": estado.nemotron_conectado,
+        "camera_rotacao": estado.camera_rotacao,
+        "fps_camera": round(float(estado.camera_fps or 0.0), 1),
+        "fps_ia": round(float(estado.fps_ia or 0.0), 1),
+        "tempos_ms": dict(estado.tempos_ms),
+        "destino_ativo": (
+            destino_valido.get("rotulo") if destino_valido is not None else None
+        ),
+        "guia_destino": (
+            estado.guia_destino if destino_valido is not None else None
+        ),
+        "nemotron_conectado": bool(
+            estado.nemotron_conectado and _agente_vivo(estado.agente)
+        ),
         "voz_falando": estado.voz_falando,
         "ultimo_alerta": estado.ultimo_alerta,
         "total_alertas": len(estado.alertas_recentes),
@@ -1220,28 +1845,60 @@ def depth_feed():
 
 @app.get("/video_feed")
 def video_feed():
+    """Stream MJPEG fluido: quadro bruto mais recente + últimas detecções."""
     def gerar():
+        ultima_chave = None
         while True:
+            with estado.preview_lock:
+                frame = estado.frame_camera
+                seq = estado.frame_camera_seq
+                sessao = estado.frame_camera_sessao
+                versao = estado.preview_versao
+                anotacoes = list(estado.ultimas_anotacoes)
+                fps = estado.camera_fps
+                resumo = estado.ultimo_resumo_mapa
+                alerta = estado.ultimo_alerta_preview
+            if frame is not None:
+                # Reencoda apenas quando chega um quadro bruto novo da câmera
+                # (caixas usam a última detecção disponível); assim o vídeo sai
+                # na taxa real da câmera (~30 FPS), sem quadros duplicados.
+                chave = (sessao, seq)
+                if chave != ultima_chave:
+                    composto = _compor_preview(frame, anotacoes, fps, resumo, alerta)
+                    ok, jpeg = cv2.imencode(
+                        ".jpg", composto, [cv2.IMWRITE_JPEG_QUALITY, 72]
+                    )
+                    if ok:
+                        ultima_chave = chave
+                        yield (b"--frame\r\n"
+                               b"Content-Type: image/jpeg\r\n\r\n"
+                               + jpeg.tobytes() + b"\r\n")
+                time.sleep(0.002)
+                continue
             if estado.frame_atual is not None:
-                _, jpeg = cv2.imencode(".jpg", estado.frame_atual, [cv2.IMWRITE_JPEG_QUALITY, 70])
-                frame_bytes = jpeg.tobytes()
-                yield (b"--frame\r\n"
-                       b"Content-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n")
-            else:
-                vazio = np.zeros((360, 640, 3), dtype=np.uint8)
-                cv2.putText(vazio, "Camera nao iniciada", (200, 180),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1, (100, 100, 100), 2)
-                _, jpeg = cv2.imencode(".jpg", vazio)
-                yield (b"--frame\r\n"
-                       b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n")
-            time.sleep(0.05)
+                ok, jpeg = cv2.imencode(
+                    ".jpg", estado.frame_atual, [cv2.IMWRITE_JPEG_QUALITY, 70]
+                )
+                if ok:
+                    yield (b"--frame\r\n"
+                           b"Content-Type: image/jpeg\r\n\r\n"
+                           + jpeg.tobytes() + b"\r\n")
+                time.sleep(0.05)
+                continue
+            vazio = np.zeros((360, 640, 3), dtype=np.uint8)
+            cv2.putText(vazio, "Camera nao iniciada", (200, 180),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (100, 100, 100), 2)
+            _, jpeg = cv2.imencode(".jpg", vazio)
+            yield (b"--frame\r\n"
+                   b"Content-Type: image/jpeg\r\n\r\n" + jpeg.tobytes() + b"\r\n")
+            time.sleep(0.1)
     return StreamingResponse(gerar(), media_type="multipart/x-mixed-replace; boundary=frame")
 
 @app.post("/conectar")
 def conectar():
     """Conecta ao Nemotron Voice Agent (agente oficial do projeto)."""
     try:
-        if estado.agente and estado.nemotron_conectado:
+        if estado.agente and estado.nemotron_conectado and _agente_vivo(estado.agente):
             return JSONResponse({
                 "ok": True,
                 "mensagem": "Nemotron já conectado",
@@ -1254,23 +1911,7 @@ def conectar():
             except Exception:
                 pass
             estado.agente = None
-        agente = NemotronAgenteVoz(
-            base_url="wss://localhost:7860/v1",
-            pipeline_mode="generic-assistant",
-            prompt_key="guiado_ptbr",
-            voice_id="Magpie-Multilingual.pt-BR.Female",
-            tts_language="pt-BR",
-        )
-        # O callback precisa estar registrado ANTES de conectar para que a
-        # saudação inicial (welcome) e os primeiros deltas de áudio não se percam.
-        agente.set_event_callback(_evento_nemotron)
-        ok = agente.conectar()
-        if not ok:
-            estado.nemotron_conectado = False
-            return JSONResponse(
-                {"ok": False, "erro": "Falha ao conectar Nemotron (veja os logs)"},
-                status_code=500,
-            )
+        agente = _criar_agente_nemotron()
         estado.agente = agente
         estado.nemotron_conectado = True
         # Pré-aquece o reconhecimento de voz local em segundo plano para a
@@ -1317,9 +1958,21 @@ def desconectar():
 @app.post("/falar")
 def falar(cmd: ComandoFalar):
     """Envia texto para o Nemotron falar (guia)."""
-    if not estado.agente:
+    # Referência local evita corrida se /desconectar zerar estado.agente
+    # enquanto o OCR/VLM preparam o contexto desta fala.
+    tinha_agente = estado.agente is not None
+    agente = _preparar_agente_fala()
+    if not agente:
         return JSONResponse(
-            {"ok": False, "erro": "Nemotron não conectado"}, status_code=400
+            {
+                "ok": False,
+                "erro": (
+                    "Nemotron desconectado e a reconexão automática falhou"
+                    if tinha_agente
+                    else "Nemotron não conectado"
+                ),
+            },
+            status_code=502 if tinha_agente else 400,
         )
     if not cmd.texto.strip():
         return JSONResponse({"ok": False, "erro": "Texto vazio"}, status_code=400)
@@ -1342,16 +1995,65 @@ def falar(cmd: ComandoFalar):
         elif quer_leitura:
             log("OCR solicitado, mas o RapidOCR não está disponível.", "ocr")
 
+    # Orientação por destino ("preciso chegar na porta"): guarda o pedido para
+    # os próximos turnos ("e agora?") e o repassa ao guia junto com o contexto.
+    try:
+        destino_pedido = detectar_destino_pedido(
+            cmd.texto, _obter_destino_ativo()
+        )
+    except Exception as exc:
+        logger.warning("Falha ao detectar destino pedido: %s", exc)
+        destino_pedido = None
+    pedido_destino_ativo = (
+        isinstance(destino_pedido, dict)
+        and bool(destino_pedido.get("rotulo"))
+    )
+    if isinstance(destino_pedido, dict):
+        if destino_pedido.get("limpar"):
+            if estado.destino_ativo is not None:
+                log(
+                    "Orientação a destino encerrada: "
+                    f"{estado.destino_ativo.get('rotulo')}",
+                    "voz",
+                )
+            estado.destino_ativo = None
+            estado.destino_ativo_ts = 0.0
+            estado.guia_destino = None
+        elif destino_pedido.get("rotulo"):
+            anterior = (
+                estado.destino_ativo
+                if isinstance(estado.destino_ativo, dict)
+                else {}
+            )
+            mudou = (
+                anterior.get("chave") != destino_pedido.get("chave")
+                or list(anterior.get("classes") or [])
+                != list(destino_pedido.get("classes") or [])
+            )
+            estado.destino_ativo = dict(destino_pedido)
+            estado.destino_ativo_ts = time.time()
+            estado.guia_destino = descrever_destino(
+                estado.destino_ativo,
+                getattr(estado, "ultimos_obstaculos", []) or [],
+            )
+            if mudou:
+                log(
+                    "Orientação a destino ativada: "
+                    f"{destino_pedido.get('rotulo')}",
+                    "voz",
+                )
+
     descricao_vlm = None
     if (
         estado.camera_ativa
         and _pergunta_visual(cmd.texto)
         and not quer_leitura
+        and not pedido_destino_ativo
         and (qualidade is None or qualidade.ok)
     ):
         descricao_vlm = _consultar_vlm(cmd.texto, qualidade)
 
-    ok = estado.agente.falar(
+    ok = agente.falar(
         _montar_texto_com_contexto(
             cmd.texto,
             descricao_vlm,
@@ -1397,16 +2099,26 @@ def ler_texto():
 @app.post("/apresentacao")
 def apresentacao(req: ApresentacaoReq):
     """Pede ao guia a apresentação inicial (fala sob demanda)."""
-    if not estado.agente:
+    tinha_agente = estado.agente is not None
+    agente = _preparar_agente_fala()
+    if not agente:
         return JSONResponse(
-            {"ok": False, "erro": "Nemotron não conectado"}, status_code=400
+            {
+                "ok": False,
+                "erro": (
+                    "Nemotron desconectado e a reconexão automática falhou"
+                    if tinha_agente
+                    else "Nemotron não conectado"
+                ),
+            },
+            status_code=502 if tinha_agente else 400,
         )
     texto = (
         "Apresente-se agora ao usuário em português do Brasil, em no máximo três frases. "
         "Diga que você é o Matt, o guia de voz dos óculos assistivos, e que pode ajudar "
         "com orientação, descrição do ambiente e perguntas do dia a dia."
     )
-    ok = estado.agente.falar(_montar_texto_com_contexto(texto), voice_id=req.voice_id)
+    ok = agente.falar(_montar_texto_com_contexto(texto), voice_id=req.voice_id)
     if not ok:
         log("Falha ao disparar apresentação do guia", "erro")
         return JSONResponse(
@@ -1421,20 +2133,40 @@ def configurar_camera(cfg: ConfigCamera):
     """Inicia a captura de câmera com YOLOE + fonte de profundidade."""
     try:
         fonte_camera = normalizar_fonte_camera(cfg.camera)
+        rotacao_camera = normalizar_rotacao_camera(cfg.camera_rotacao)
     except ValueError as exc:
         return JSONResponse({"ok": False, "erro": str(exc)}, status_code=400)
     if estado.camera_ativa:
         return JSONResponse({"ok": False, "erro": "Câmera já ativa"}, status_code=400)
+    # Garante que uma captura anterior encerrou de fato antes de limpar o
+    # evento de parada e iniciar outra thread (evita leitor/threads antigos
+    # mexendo no estado da câmera nova).
+    anterior_thread = getattr(estado, "captura_thread", None)
+    if anterior_thread is not None and getattr(anterior_thread, "is_alive", lambda: False)():
+        estado._stop_event.set()
+        try:
+            anterior_thread.join(timeout=3.0)
+        except Exception:
+            pass
+        if getattr(anterior_thread, "is_alive", lambda: False)():
+            return JSONResponse(
+                {"ok": False, "erro": "Aguarde a câmera anterior encerrar"},
+                status_code=409,
+            )
 
     cfg.camera = fonte_camera
     estado._stop_event.clear()
     estado.camera_ativa = True
     estado.camera_fonte = fonte_camera
+    estado.camera_rotacao = rotacao_camera
     estado.descricao_camera = None
     estado.orientacao_caminho = None
     estado.camera_frame_ts = 0.0
     estado.frame_limpo = None
     estado.frame_limpo_ts = 0.0
+    estado.frame_atual = None
+    estado.ultimos_obstaculos = []
+    estado.guia_destino = None
     estado.depth_status = {}
     estado.motion_status = {}
     estado.depth_visual = None
@@ -1448,13 +2180,33 @@ def configurar_camera(cfg: ConfigCamera):
             target=estado.ocr.aquecer, daemon=True, name="ocr-prewarm"
         ).start()
     log(
-        f"Câmera iniciada: fonte {fonte_camera}, detector {cfg.yolo_model}, "
+        f"Câmera iniciada: fonte {fonte_camera}, rotação {rotacao_camera}°, "
+        f"detector {cfg.yolo_model}, "
         f"profundidade {resolver_nome_modelo(cfg.depth_model, cfg.midas_model)}",
         "cam",
     )
     return JSONResponse(
-        {"ok": True, "mensagem": "Câmera iniciada", "camera_fonte": fonte_camera}
+        {
+            "ok": True,
+            "mensagem": "Câmera iniciada",
+            "camera_fonte": fonte_camera,
+            "camera_rotacao": rotacao_camera,
+        }
     )
+
+@app.post("/rotacao-camera")
+def rotacao_camera(req: RotacaoCamera):
+    """Ajusta a rotação da câmera ao vivo (0, 90, 180 ou 270 graus horário)."""
+    try:
+        rotacao = normalizar_rotacao_camera(req.rotacao)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "erro": str(exc)}, status_code=400)
+    anterior = estado.camera_rotacao
+    estado.camera_rotacao = rotacao
+    if rotacao != anterior:
+        estado.guia_destino = None
+        log(f"Rotação da câmera ajustada para {rotacao}°", "cam")
+    return JSONResponse({"ok": True, "camera_rotacao": rotacao})
 
 @app.post("/parar-camera")
 def parar_camera():
@@ -1465,6 +2217,10 @@ def parar_camera():
     estado.orientacao_caminho = None
     estado.frame_limpo = None
     estado.frame_limpo_ts = 0.0
+    estado.ultimos_obstaculos = []
+    estado.guia_destino = None
+    estado.frame_atual = None
+    estado.tempos_ms = {}
     estado.depth_status = {}
     estado.motion_status = {}
     estado.depth_visual = None
