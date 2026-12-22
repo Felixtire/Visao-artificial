@@ -271,6 +271,26 @@ def adicionar_alerta(mensagem: str) -> None:
 DETECAO_TTL_S = 1.5
 DETECAO_MIN_HITS = 3
 MAX_OBJETOS_DESCRICAO = 6
+MAX_PESSOAS_DETALHADAS = 5
+
+
+def _eh_pessoa(obs) -> bool:
+    return str(getattr(obs, "class_name", "")).lower() == "person"
+
+
+def _chave_memoria_deteccao(obs, track_id=None):
+    """Pessoas são memorizadas por track_id para contar cada uma separadamente.
+
+    As demais classes continuam indexadas pela classe (guarda a ocorrência
+    mais próxima), evitando repetir o mesmo objeto na descrição.
+    """
+    classe = str(getattr(obs, "class_name", ""))
+    if _eh_pessoa(obs) and track_id is not None:
+        try:
+            return ("person", int(track_id))
+        except (TypeError, ValueError):
+            pass
+    return ("class", classe)
 
 
 def _atualizar_memoria_deteccoes(
@@ -281,17 +301,23 @@ def _atualizar_memoria_deteccoes(
     *,
     ttl_s: float = DETECAO_TTL_S,
     min_hits: int = DETECAO_MIN_HITS,
+    track_ids=None,
 ) -> list:
     """Registra as detecções do frame e devolve os objetos estáveis recentes.
 
-    A memória é indexada pela classe do objeto e guarda a ocorrência mais
-    próxima vista recentemente; assim detecções duplicadas da mesma classe
-    não repetem o nome na descrição. A observação guardada é sempre a mais
-    recente (posição/proximidade atuais), e o objeto só entra na descrição
-    depois de `min_hits` frames distintos e desaparece após `ttl_s`.
+    Pessoas usam o track_id (quando disponível) como chave, para que várias
+    pessoas no mesmo quadro não sejam colapsadas em uma só e a contagem
+    aproximada seja possível. As demais classes seguem indexadas pela classe,
+    guardando a ocorrência mais próxima. O objeto só entra na descrição depois
+    de `min_hits` frames distintos e desaparece após `ttl_s`.
     """
-    for o in obstaculos:
-        chave = o.class_name
+    ids = list(track_ids) if track_ids is not None else []
+    if len(ids) == len(obstaculos):
+        pares = list(zip(obstaculos, ids))
+    else:
+        pares = [(o, None) for o in obstaculos]
+    for o, track_id in pares:
+        chave = _chave_memoria_deteccao(o, track_id)
         reg = memoria.get(chave)
         if reg is None:
             memoria[chave] = {
@@ -304,7 +330,7 @@ def _atualizar_memoria_deteccoes(
             continue
         reg["last_seen"] = agora
         if reg["last_frame"] == frame_id:
-            # Mesma classe repetida no frame: mantém a detecção mais próxima.
+            # Mesma chave repetida no frame: mantém a detecção mais próxima.
             atual = reg["obs"]
             if (o.distance_m, -o.confidence) < (atual.distance_m, -atual.confidence):
                 reg["obs"] = o
@@ -327,27 +353,68 @@ def _atualizar_memoria_deteccoes(
     ]
 
 
-def _descrever_cena(obstaculos) -> str:
-    """Monta uma frase curta em pt-BR com os objetos vistos pela câmera.
+def _pessoas_detectadas(obstaculos) -> list:
+    """Pessoas estáveis detectadas, ordenadas da aparentemente mais perto."""
+    pessoas = [o for o in (obstaculos or []) if _eh_pessoa(o)]
+    return sorted(
+        pessoas,
+        key=lambda o: (float(o.distance_m), -float(getattr(o, "confidence", 0.0))),
+    )
 
-    Ordena do aparentemente mais perto para o mais ao fundo e usa vocabulário
-    falado (tradução de classes, zonas e proximidade relativa/metros). O
-    detector não observa cores, roupas nem textos; isso é declarado no contexto
-    montado por `_montar_texto_com_contexto`.
-    """
-    if not obstaculos:
-        return "Câmera ativa. Nenhum objeto reconhecido neste instante."
-    ordenados = sorted(obstaculos, key=lambda o: o.distance_m)
-    partes = []
-    for o in ordenados[:MAX_OBJETOS_DESCRICAO]:
-        nome = class_pt(o.class_name)
-        zona = zone_pt(o.zone)
-        partes.append(f"{nome} {zona}, {_proximidade_pt(o)}")
+
+def _descrever_pessoas(pessoas) -> str:
+    """Linha curta de presença/quantidade aproximada de pessoas para o guia."""
+    pessoas = list(pessoas or [])
+    if not pessoas:
+        return (
+            "Pessoas detectadas agora: nenhuma (contagem aproximada da detecção "
+            "automática; pode não reconhecer alguém fora do enquadramento, "
+            "distante, parcialmente oculto ou com pouca luz)."
+        )
+    n = len(pessoas)
+    itens = []
+    for o in pessoas[:MAX_PESSOAS_DETALHADAS]:
+        local = f"{zone_pt(o.zone)}, {_proximidade_pt(o)}"
+        itens.append(f"1 {local}" if n > 1 else local)
+    restantes = n - MAX_PESSOAS_DETALHADAS
+    if restantes > 0:
+        itens.append(
+            f"e mais {restantes} pessoa" + ("" if restantes == 1 else "s")
+        )
+    rotulo = "1 pessoa" if n == 1 else f"{n} pessoas"
     return (
-        "Câmera ativa. Objetos detectados (detecção automática aproximada, do "
-        "aparentemente mais perto para o mais ao fundo): "
-        + "; ".join(partes)
-        + "."
+        f"Pessoas detectadas agora: {rotulo} (contagem aproximada da detecção "
+        f"automática; {', '.join(itens)})."
+    )
+
+
+def _descrever_cena(obstaculos) -> str:
+    """Monta uma frase curta em pt-BR com pessoas e objetos vistos pela câmera.
+
+    Pessoas vêm em linha própria com contagem aproximada (sem prometer
+    ausência). Ordena os demais objetos do aparentemente mais perto para o mais
+    ao fundo e usa vocabulário falado (tradução de classes, zonas e proximidade
+    relativa/metros). O detector não observa cores, roupas nem textos; isso é
+    declarado no contexto montado por `_montar_texto_com_contexto`.
+    """
+    obstaculos = list(obstaculos or [])
+    pessoas = _pessoas_detectadas(obstaculos)
+    outros = [o for o in obstaculos if not _eh_pessoa(o)]
+    linha_pessoas = _descrever_pessoas(pessoas)
+    if not outros:
+        return (
+            f"Câmera ativa. {linha_pessoas} "
+            "Nenhum outro objeto reconhecido neste instante."
+        )
+    ordenados = sorted(outros, key=lambda o: float(o.distance_m))
+    partes = [
+        f"{class_pt(o.class_name)} {zone_pt(o.zone)}, {_proximidade_pt(o)}"
+        for o in ordenados[:MAX_OBJETOS_DESCRICAO]
+    ]
+    return (
+        f"Câmera ativa. {linha_pessoas} Outros objetos detectados "
+        "(detecção automática aproximada, do aparentemente mais perto para o "
+        "mais ao fundo): " + "; ".join(partes) + "."
     )
 
 
@@ -548,12 +615,15 @@ _TERMOS_VISUAIS = (
     "leia", "ler", "texto", "placa", "letreiro", "rotulo", "sinal", "tela",
     "cadeira", "mesa", "porta", "janela", "parede", "chao", "piso", "degrau",
     "escada", "rampa", "obstaculo", "buraco", "lixeira", "caixa", "garrafa",
-    "copo", "pessoa", "pessoas", "gente", "homem", "mulher", "crianca",
-    "rosto", "rostos", "aparencia", "detalhe", "detalhes", "visual",
-    "visuais", "cabelo", "cabelos", "olhos", "expressao", "sorriso", "barba",
-    "vindo", "olhando", "enxergando", "enxerga", "identifica", "identificar",
-    "cachorro", "gato", "carro", "onibus", "bicicleta", "moto", "faixa",
-    "semaforo", "quantos", "quantas", "onde esta", "onde fica", "onde tem",
+    "copo", "pessoa", "pessoas", "gente", "alguem", "quem", "sozinho",
+    "sozinha", "acompanhante", "acompanhantes", "multidao", "homem",
+    "mulher", "crianca", "rosto", "rostos", "aparencia", "detalhe", "detalhes",
+    "visual", "visuais", "cabelo", "cabelos", "olhos", "expressao", "sorriso",
+    "barba", "iluminacao", "luminosidade", "luz", "escuro", "escura", "claro",
+    "clara", "vindo", "olhando", "enxergando", "enxerga", "identifica",
+    "identificar", "cachorro", "gato", "carro", "onibus", "bicicleta", "moto",
+    "faixa", "semaforo", "quantos", "quantas", "onde esta", "onde fica",
+    "onde tem",
 )
 _TERMOS_VISUAIS_RE = re.compile(
     r"\b(?:"
@@ -885,6 +955,14 @@ def _montar_texto_com_contexto(
     else:
         linhas.append("- Status: câmera ativa.")
         linhas.append(f"- {estado.descricao_camera}")
+        linhas.append(
+            "- Informações do ambiente disponíveis pela câmera: presença e "
+            "quantidade aproximada de pessoas, outros objetos detectados por "
+            "direção e proximidade aproximadas, qualidade/luminosidade da "
+            "imagem, profundidade, geometria 3D aproximada, movimento/"
+            "aproximação e orientação de caminho; não há sensores de "
+            "temperatura, som, cheiro ou gás."
+        )
         linhas.extend(
             f"- {linha}" for linha in _resumo_profundidade_movimento_contexto()
         )
@@ -1527,7 +1605,11 @@ def _loop_captura(config: ConfigCamera) -> None:
             # Contexto que o guia usa para "enxergar" o ambiente quando perguntado.
             # Usa memória temporal para não perder objetos detectados em alguns frames.
             obstaculos_estaveis = _atualizar_memoria_deteccoes(
-                memoria_deteccoes, result_pipe.obstacles, frame_id, time.monotonic()
+                memoria_deteccoes,
+                result_pipe.obstacles,
+                frame_id,
+                time.monotonic(),
+                track_ids=result_pipe.track_ids,
             )
             estado.ultimos_obstaculos = obstaculos_estaveis
             if estado.destino_ativo is not None:
@@ -1775,17 +1857,49 @@ def _preparar_agente_fala():
     return novo
 
 
+def _ambiente_status() -> dict:
+    """Resumo estruturado do ambiente atual (pessoas, objetos e frescor)."""
+    if not estado.camera_ativa:
+        return {
+            "atualizado": False,
+            "pessoas_detectadas": 0,
+            "pessoas": [],
+            "objetos": [],
+            "resumo": None,
+        }
+    atualizado = (time.time() - float(estado.camera_frame_ts or 0.0)) <= 5.0
+    obstaculos = list(estado.ultimos_obstaculos or []) if atualizado else []
+    pessoas = _pessoas_detectadas(obstaculos)
+    outros = [o for o in obstaculos if not _eh_pessoa(o)]
+    return {
+        "atualizado": bool(atualizado),
+        "pessoas_detectadas": len(pessoas),
+        "pessoas": [
+            {
+                "zona": zone_pt(o.zone),
+                "proximidade": _proximidade_pt(o),
+            }
+            for o in pessoas
+        ],
+        "objetos": [class_pt(o.class_name) for o in outros],
+        "resumo": estado.descricao_camera if atualizado else None,
+    }
+
+
 @app.get("/status")
 def status():
     depth_info = dict(estado.depth_status)
     geometry_info = depth_info.get("geometry")
     destino_valido = _obter_destino_ativo()
+    ambiente = _ambiente_status()
     return JSONResponse({
         "camera_ativa": estado.camera_ativa,
         "camera_fonte": (
             estado.camera_fonte if estado.camera_ativa else None
         ),
         "camera_rotacao": estado.camera_rotacao,
+        "pessoas_detectadas": ambiente["pessoas_detectadas"],
+        "ambiente": ambiente,
         "fps_camera": round(float(estado.camera_fps or 0.0), 1),
         "fps_ia": round(float(estado.fps_ia or 0.0), 1),
         "tempos_ms": dict(estado.tempos_ms),

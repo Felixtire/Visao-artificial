@@ -114,7 +114,11 @@ class SpatialPipeline:
             for det in detections
         ]
         assigned = self.tracker.update(obstacles)
-        track_ids = [tid for _, tid in assigned]
+        # Mantém track_ids alinhado por índice com `obstacles` (a ordem de
+        # `assigned` é matches primeiro, depois trilhas novas, podendo diferir
+        # da ordem das detecções). O contador de pessoas depende desse alinhamento.
+        trilha_por_obs = {id(obs): tid for obs, tid in assigned}
+        track_ids = [trilha_por_obs[id(obs)] for obs in obstacles]
         self.local_map.update(assigned)
 
         events: list[SpatialEvent] = []

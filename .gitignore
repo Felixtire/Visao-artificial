@@ -20,8 +20,13 @@ dist/
 .coverage
 htmlcov/
 
-# Logs e dados gerados em execução
+# Logs e dados gerados em execução (todos ignorados)
 data/logs/
+# Alertas e eventos de detecção (não versionar)
+data/logs/alertas_*.csv
+data/logs/eventos_*.csv
+data/logs/alertas_guia_*.csv
+data/logs/eventos_guia_*.csv
 
 # Pesos de modelos e saídas Ultralytics
 *.pt

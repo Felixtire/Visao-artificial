@@ -62,6 +62,83 @@ def test_pipeline_metrico_acompanha_trilha_e_marca_approaching():
     assert "livre" not in ultimo.alerts[0][1].lower()
 
 
+def test_pipeline_track_ids_alinhados_com_obstacles_para_contar_pessoas():
+    """track_ids[i] deve corresponder a obstacles[i] mesmo com match + novo."""
+    pipeline = SpatialPipeline(source="yoloe+dav2_small")
+    depth = np.full((480, 640), 0.85, dtype=np.float32)
+    cadeira = Detection(
+        frame_id=0,
+        timestamp=0.0,
+        class_id=0,
+        class_name="chair",
+        confidence=0.9,
+        x1=270.0,
+        y1=190.0,
+        x2=370.0,
+        y2=290.0,
+    )
+    r1 = pipeline.process_frame(0, 0.0, [cadeira], depth)
+    assert r1.track_ids == [1]
+
+    pessoa = Detection(
+        frame_id=1,
+        timestamp=1.0,
+        class_id=1,
+        class_name="person",
+        confidence=0.9,
+        x1=20.0,
+        y1=120.0,
+        x2=140.0,
+        y2=360.0,
+    )
+    cadeira_f2 = Detection(
+        frame_id=1,
+        timestamp=1.0,
+        class_id=0,
+        class_name="chair",
+        confidence=0.9,
+        x1=270.0,
+        y1=190.0,
+        x2=370.0,
+        y2=290.0,
+    )
+    # A nova pessoa vem antes da cadeira nas detecções, mas o tracker devolve a
+    # cadeira (match) antes da pessoa (trilha nova) em `assigned`.
+    r2 = pipeline.process_frame(1, 1.0, [pessoa, cadeira_f2], depth)
+    assert [o.class_name for o in r2.obstacles] == ["person", "chair"]
+    assert r2.track_ids == [2, 1]
+    r3 = pipeline.process_frame(
+        2,
+        2.0,
+        [
+            Detection(
+                frame_id=2,
+                timestamp=2.0,
+                class_id=1,
+                class_name="person",
+                confidence=0.9,
+                x1=24.0,
+                y1=122.0,
+                x2=144.0,
+                y2=362.0,
+            ),
+            Detection(
+                frame_id=2,
+                timestamp=2.0,
+                class_id=0,
+                class_name="chair",
+                confidence=0.9,
+                x1=272.0,
+                y1=192.0,
+                x2=372.0,
+                y2=292.0,
+            ),
+        ],
+        depth,
+    )
+    assert r3.track_ids == [2, 1]
+
+
 def test_pipeline_relativo_com_depth_frame_canonico_sem_regressao():
     rel = np.full((480, 640), 0.85, dtype=np.float32)
     rel[120:420, 250:390] = 0.05  # canônico: 0 = perto

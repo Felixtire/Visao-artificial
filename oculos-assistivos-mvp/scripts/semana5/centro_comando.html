@@ -737,6 +737,10 @@
         <div><small>Câmera</small><strong id="st-camera" style="color:#a8827a">Desligada</strong></div>
       </div>
       <div class="status-row">
+        <div class="dot off" id="dot-pessoas"></div>
+        <div><small>Pessoas no ambiente</small><strong id="st-pessoas" style="color:#a8827a">Câmera desligada</strong></div>
+      </div>
+      <div class="status-row">
         <div class="dot off" id="dot-voz"></div>
         <div><small>Voz do guia</small><strong id="st-voz" style="color:#a8827a">Silenciosa</strong></div>
       </div>
@@ -1846,6 +1850,30 @@ async function carregarStatus() {
   const stCam = document.getElementById('st-camera');
   stCam.textContent = cameraAtiva ? 'Ativa' : 'Desligada';
   stCam.style.color = cameraAtiva ? '#c27b50' : '#a8827a';
+
+  // Pessoas no ambiente (contagem aproximada da detecção automática).
+  const amb = s.ambiente || {};
+  const pessoasDetectadas = Number(amb.pessoas_detectadas ?? s.pessoas_detectadas ?? 0) || 0;
+  const ambienteAtualizado = amb.atualizado !== false;
+  const stPessoas = document.getElementById('st-pessoas');
+  dot('dot-pessoas', cameraAtiva && ambienteAtualizado && pessoasDetectadas > 0);
+  if (stPessoas) {
+    if (!cameraAtiva) {
+      stPessoas.textContent = 'Câmera desligada';
+      stPessoas.style.color = '#a8827a';
+    } else if (!ambienteAtualizado) {
+      stPessoas.textContent = 'Sem imagens novas';
+      stPessoas.style.color = '#a8827a';
+    } else if (pessoasDetectadas <= 0) {
+      stPessoas.textContent = 'Nenhuma detectada';
+      stPessoas.style.color = '#a8827a';
+    } else {
+      stPessoas.textContent = pessoasDetectadas === 1
+        ? '1 pessoa detectada'
+        : pessoasDetectadas + ' pessoas detectadas';
+      stPessoas.style.color = '#c27b50';
+    }
+  }
 
   const camPill = document.getElementById('cam-pill');
   if (camPill) {
