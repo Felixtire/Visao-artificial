@@ -30,6 +30,8 @@ data/logs/eventos_guia_*.csv
 
 # Pesos de modelos e saídas Ultralytics
 *.pt
+*.npz
+*.pdf
 runs/
 
 # Sistema operacional
@@ -40,3 +42,8 @@ Thumbs.db
 runs/
 *.avi
 *.mp4
+executar/
+snapshot_atual.json
+mobileclip2_b.ts
+=13.0
+GEMINI.md
