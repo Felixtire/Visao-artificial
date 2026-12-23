@@ -261,3 +261,646 @@ def test_falar_ativa_continua_e_encerra_destino(back_end, monkeypatch):
     finally:
         for campo, valor in salvo.items():
             setattr(estado, campo, valor)
+
+
+def test_pedido_orientacao_caminho_e_descricao_detalhada(back_end):
+    estado = back_end.estado
+    salvo = (
+        estado.destino_ativo,
+        estado.destino_ativo_ts,
+        estado.orientacao_ativa_ts,
+    )
+    try:
+        estado.destino_ativo = None
+        estado.destino_ativo_ts = 0.0
+        estado.orientacao_ativa_ts = 0.0
+
+        for fala in (
+            "Para onde eu vou?",
+            "Qual o caminho agora?",
+            "Tem algo no caminho?",
+            "O que tem na minha frente?",
+            "Me guie",
+            "Como sigo?",
+        ):
+            assert back_end._eh_pedido_orientacao_caminho(fala) is True, fala
+        for fala in (
+            "Descreva o ambiente",
+            "O que você está vendo?",
+            "Qual a cor da camisa?",
+            "cheguei",
+            "pare",
+        ):
+            assert back_end._eh_pedido_orientacao_caminho(fala) is False, fala
+
+        # Continuação só vale quando já existe orientação ativa.
+        assert back_end._eh_pedido_orientacao_caminho("e agora?") is False
+        estado.orientacao_ativa_ts = time.time()
+        assert back_end._eh_pedido_orientacao_caminho("e agora?") is True
+
+        assert back_end._pedido_descricao_detalhada(
+            "Descreva o ambiente em detalhes"
+        ) is True
+        assert back_end._pedido_descricao_detalhada(
+            "O que você está vendo?"
+        ) is True
+        assert back_end._pedido_descricao_detalhada(
+            "Qual a cor da camisa?"
+        ) is False
+        assert back_end._pedido_descricao_detalhada(
+            "Para onde eu vou?"
+        ) is False
+    finally:
+        (
+            estado.destino_ativo,
+            estado.destino_ativo_ts,
+            estado.orientacao_ativa_ts,
+        ) = salvo
+
+
+def test_contexto_formato_curto_por_padrao_e_detalhado_sob_pedido(back_end):
+    estado = back_end.estado
+    campos = (
+        "camera_ativa",
+        "descricao_camera",
+        "camera_frame_ts",
+        "orientacao_caminho",
+        "depth_status",
+        "motion_status",
+        "destino_ativo",
+        "destino_ativo_ts",
+        "guia_destino",
+        "ultimos_obstaculos",
+    )
+    salvo = {campo: getattr(estado, campo) for campo in campos}
+    try:
+        estado.camera_ativa = True
+        estado.descricao_camera = (
+            "Câmera ativa. Pessoas detectadas agora: nenhuma (contagem "
+            "aproximada). Outros objetos detectados: cadeira à frente, "
+            "aparentemente perto."
+        )
+        estado.camera_frame_ts = time.time()
+        estado.orientacao_caminho = (
+            "Objetos por direção: à esquerda nenhum objeto identificado; "
+            "à frente há cadeira (aparentemente perto); à direita nenhum "
+            "objeto identificado. A câmera indica mais espaço aparente à "
+            "direita. Orientação aproximada: use bengala ou cão-guia."
+        )
+        estado.depth_status = {"modelo": "dav2_small", "is_metric": False}
+        estado.motion_status = {"approaching": False}
+        estado.destino_ativo = None
+        estado.destino_ativo_ts = 0.0
+        estado.guia_destino = None
+        estado.ultimos_obstaculos = [
+            _obs("chair", zona="center", distancia=2.0, rel=0.5)
+        ]
+
+        curto = back_end._montar_texto_com_contexto("Para onde eu vou?")
+        assert (
+            "Formato: responda curto, em até 2 frases curtas (até 25 palavras)"
+            in curto
+        )
+        assert "pediu descrição ou detalhes" not in curto
+
+        detalhado = back_end._montar_texto_com_contexto(
+            "Descreva o ambiente em detalhes"
+        )
+        assert "pediu descrição ou detalhes" in detalhado
+        assert "até 3 frases curtas (até 50 palavras)" in detalhado
+
+        proativo = back_end._montar_texto_com_contexto(
+            "Atualização automática com detalhes nos bastidores.",
+            formato_proativo=True,
+        )
+        assert "Formato desta atualização proativa" in proativo
+        assert "até 18 palavras" in proativo
+
+        apresentacao = back_end._montar_texto_com_contexto(
+            "Apresente-se em até três frases.",
+            formato_resposta=False,
+        )
+        assert "- Formato:" not in apresentacao
+        assert "Formato desta atualização" not in apresentacao
+    finally:
+        for campo, valor in salvo.items():
+            setattr(estado, campo, valor)
+
+
+def test_proatividade_respeita_modo_mudanca_cooldown_e_estado(back_end, monkeypatch):
+    estado = back_end.estado
+    campos = (
+        "camera_ativa",
+        "camera_frame_ts",
+        "nemotron_conectado",
+        "agente",
+        "descricao_camera",
+        "depth_status",
+        "motion_status",
+        "orientacao_caminho",
+        "ultimos_obstaculos",
+        "destino_ativo",
+        "destino_ativo_ts",
+        "guia_destino",
+        "orientacao_ativa_ts",
+        "ultima_orientacao_proativa",
+        "proatividade_em_andamento",
+        "proatividade_candidata",
+        "proatividade_candidata_desde",
+        "ultima_fala_usuario_ts",
+        "ultimo_audio_mic_ts",
+        "mic_em_transcricao",
+        "ultima_fala_guia_ts",
+        "voz_falando",
+    )
+    salvo = {campo: getattr(estado, campo) for campo in campos}
+    falas: list[str] = []
+
+    class _Agente:
+        def falar(self, texto, voice_id=None):
+            falas.append(texto)
+            return True
+
+        def esta_conectado(self):
+            return True
+
+    base = time.time()
+    relogio = {"agora": base}
+    monkeypatch.setattr(back_end.time, "time", lambda: relogio["agora"])
+    try:
+        estado.camera_ativa = True
+        estado.camera_frame_ts = base
+        estado.nemotron_conectado = True
+        estado.agente = _Agente()
+        estado.descricao_camera = (
+            "Câmera ativa. Pessoas detectadas agora: nenhuma (contagem "
+            "aproximada)."
+        )
+        estado.depth_status = {"modelo": "dav2_small", "is_metric": False}
+        estado.motion_status = {"approaching": False}
+        estado.orientacao_caminho = (
+            "Objetos por direção: à esquerda nenhum objeto identificado; "
+            "à frente há cadeira (aparentemente perto); à direita nenhum "
+            "objeto identificado. A câmera indica mais espaço aparente à "
+            "direita (região mais ocupada: à frente)."
+        )
+        estado.ultimos_obstaculos = [
+            _obs("chair", zona="center", distancia=2.0, rel=0.5)
+        ]
+        estado.destino_ativo = None
+        estado.destino_ativo_ts = 0.0
+        estado.guia_destino = None
+        estado.orientacao_ativa_ts = 0.0
+        estado.ultima_orientacao_proativa = ""
+        estado.proatividade_em_andamento = False
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        estado.ultima_fala_usuario_ts = base - 5.0
+        estado.ultimo_audio_mic_ts = base - 5.0
+        estado.mic_em_transcricao = 0
+        estado.ultima_fala_guia_ts = base - 20.0
+        estado.voz_falando = False
+
+        # Sem modo de orientação ativo não fala proativamente.
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert falas == []
+        assert estado.proatividade_candidata == ""
+
+        # Modo ativo: 1ª leitura só registra a candidata; após persistir,
+        # fala uma vez em formato proativo bem curto.
+        estado.orientacao_ativa_ts = base - 1.0
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert estado.proatividade_candidata
+        relogio["agora"] = base + back_end._PROATIVIDADE_ESTABILIDADE_S + 0.1
+        estado.camera_frame_ts = relogio["agora"]
+        assert back_end._tentar_atualizacao_proativa() is True
+        t1 = relogio["agora"]
+        assert len(falas) == 1
+        assert "Atualização automática de orientação de caminho" in falas[-1]
+        assert "Formato desta atualização proativa" in falas[-1]
+        assert "uma única frase curta" in falas[-1]
+        assert "caminho está livre" in falas[-1].lower()
+        assert estado.proatividade_em_andamento is False
+        assinatura = estado.ultima_orientacao_proativa
+        assert "direcao=à direita" in assinatura
+
+        # Mudança material durante o cooldown ainda espera, mesmo estável.
+        estado.orientacao_caminho = estado.orientacao_caminho.replace(
+            "mais espaço aparente à direita",
+            "mais espaço aparente à esquerda",
+        )
+        t2 = t1 + 1.0
+        relogio["agora"] = t2
+        estado.camera_frame_ts = t2
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert "direcao=à esquerda" in estado.proatividade_candidata
+        t3 = t2 + back_end._PROATIVIDADE_ESTABILIDADE_S + 0.5
+        relogio["agora"] = t3
+        estado.camera_frame_ts = t3
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert len(falas) == 1
+
+        # Depois do cooldown, a mudança estável dispara nova fala curta.
+        t4 = t1 + back_end._PROATIVIDADE_COOLDOWN_S + 0.5
+        assert t4 > t3
+        relogio["agora"] = t4
+        estado.camera_frame_ts = t4
+        estado.ultima_fala_usuario_ts = t4 - 10.0
+        estado.ultimo_audio_mic_ts = t4 - 10.0
+        assert back_end._tentar_atualizacao_proativa() is True
+        assert len(falas) == 2
+        assert "direcao=à esquerda" in estado.ultima_orientacao_proativa
+
+        # Oscilação passageira (muda e volta) não gera fala.
+        t5 = t4 + back_end._PROATIVIDADE_COOLDOWN_S + 1.0
+        relogio["agora"] = t5
+        estado.camera_frame_ts = t5
+        estado.ultima_fala_usuario_ts = t5 - 10.0
+        estado.ultimo_audio_mic_ts = t5 - 10.0
+        estado.orientacao_caminho = estado.orientacao_caminho.replace(
+            "mais espaço aparente à esquerda",
+            "mais espaço aparente à frente",
+        )
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert "direcao=à frente" in estado.proatividade_candidata
+        t6 = t5 + 0.5
+        relogio["agora"] = t6
+        estado.camera_frame_ts = t6
+        estado.orientacao_caminho = estado.orientacao_caminho.replace(
+            "mais espaço aparente à frente",
+            "mais espaço aparente à esquerda",
+        )
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert estado.proatividade_candidata == ""
+        t7 = t6 + 2.0
+        relogio["agora"] = t7
+        estado.camera_frame_ts = t7
+        estado.ultima_fala_usuario_ts = t7 - 10.0
+        estado.ultimo_audio_mic_ts = t7 - 10.0
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert len(falas) == 2
+
+        # Bloqueios: voz falando, microfone recente, usuário recente,
+        # transcrição em andamento, lock ocupado e Nemotron desconectado.
+        estado.orientacao_caminho = estado.orientacao_caminho.replace(
+            "mais espaço aparente à esquerda",
+            "mais espaço aparente à frente",
+        )
+        t8 = t7 + 0.1
+        relogio["agora"] = t8
+        estado.camera_frame_ts = t8
+        estado.ultima_fala_usuario_ts = t8 - 10.0
+        estado.ultimo_audio_mic_ts = t8 - 10.0
+        assert back_end._tentar_atualizacao_proativa() is False
+        t9 = t8 + back_end._PROATIVIDADE_ESTABILIDADE_S + 0.1
+        relogio["agora"] = t9
+        estado.camera_frame_ts = t9
+        estado.ultima_fala_usuario_ts = t9 - 10.0
+        estado.ultimo_audio_mic_ts = t9 - 10.0
+
+        estado.voz_falando = True
+        assert back_end._tentar_atualizacao_proativa() is False
+        estado.voz_falando = False
+
+        estado.ultimo_audio_mic_ts = t9 - 0.5
+        assert back_end._tentar_atualizacao_proativa() is False
+        estado.ultimo_audio_mic_ts = t9 - 10.0
+
+        estado.ultima_fala_usuario_ts = t9 - 1.0
+        assert back_end._tentar_atualizacao_proativa() is False
+        estado.ultima_fala_usuario_ts = t9 - 10.0
+
+        estado.mic_em_transcricao = 1
+        assert back_end._tentar_atualizacao_proativa() is False
+        estado.mic_em_transcricao = 0
+
+        assert estado.fala_lock.acquire(blocking=False)
+        try:
+            assert back_end._tentar_atualizacao_proativa() is False
+        finally:
+            estado.fala_lock.release()
+
+        estado.nemotron_conectado = False
+        assert back_end._tentar_atualizacao_proativa() is False
+        estado.nemotron_conectado = True
+
+        # Modo expirado (TTL) não fala e descarta a candidata.
+        estado.orientacao_ativa_ts = t9 - back_end._ORIENTACAO_ATIVA_TTL_S - 1.0
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert estado.proatividade_candidata == ""
+        estado.orientacao_ativa_ts = t9 - 1.0
+
+        assert back_end._tentar_atualizacao_proativa() is False
+        t10 = t9 + back_end._PROATIVIDADE_ESTABILIDADE_S + 0.1
+        relogio["agora"] = t10
+        estado.camera_frame_ts = t10
+        estado.ultima_fala_usuario_ts = t10 - 10.0
+        estado.ultimo_audio_mic_ts = t10 - 10.0
+        assert back_end._tentar_atualizacao_proativa() is True
+        assert len(falas) == 3
+    finally:
+        if estado.fala_lock.locked():
+            estado.fala_lock.release()
+        for campo, valor in salvo.items():
+            setattr(estado, campo, valor)
+
+
+def test_proatividade_destino_avisa_quando_destino_aparece(back_end, monkeypatch):
+    estado = back_end.estado
+    campos = (
+        "camera_ativa",
+        "camera_frame_ts",
+        "nemotron_conectado",
+        "agente",
+        "descricao_camera",
+        "depth_status",
+        "motion_status",
+        "orientacao_caminho",
+        "ultimos_obstaculos",
+        "destino_ativo",
+        "destino_ativo_ts",
+        "guia_destino",
+        "orientacao_ativa_ts",
+        "ultima_orientacao_proativa",
+        "proatividade_em_andamento",
+        "proatividade_candidata",
+        "proatividade_candidata_desde",
+        "ultima_fala_usuario_ts",
+        "ultimo_audio_mic_ts",
+        "mic_em_transcricao",
+        "ultima_fala_guia_ts",
+        "voz_falando",
+    )
+    salvo = {campo: getattr(estado, campo) for campo in campos}
+    falas: list[str] = []
+
+    class _Agente:
+        def falar(self, texto, voice_id=None):
+            falas.append(texto)
+            return True
+
+        def esta_conectado(self):
+            return True
+
+    base = time.time()
+    relogio = {"agora": base}
+    monkeypatch.setattr(back_end.time, "time", lambda: relogio["agora"])
+    destino = {"chave": "porta", "rotulo": "porta", "classes": ["door"]}
+    try:
+        estado.camera_ativa = True
+        estado.camera_frame_ts = base
+        estado.nemotron_conectado = True
+        estado.agente = _Agente()
+        estado.descricao_camera = (
+            "Câmera ativa. Pessoas detectadas agora: nenhuma (contagem "
+            "aproximada)."
+        )
+        estado.depth_status = {"modelo": "dav2_small", "is_metric": False}
+        estado.motion_status = {"approaching": False}
+        estado.orientacao_caminho = (
+            "Objetos por direção: à esquerda nenhum objeto identificado; "
+            "à frente nenhum objeto identificado; à direita nenhum objeto "
+            "identificado. A câmera indica mais espaço aparente à direita."
+        )
+        estado.ultimos_obstaculos = []
+        estado.destino_ativo = dict(destino)
+        estado.destino_ativo_ts = base
+        estado.orientacao_ativa_ts = 0.0
+        estado.guia_destino = back_end.descrever_destino(destino, [])
+        estado.ultima_orientacao_proativa = back_end._assinatura_orientacao_atual()
+        estado.proatividade_em_andamento = False
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        estado.ultima_fala_usuario_ts = base - 10.0
+        estado.ultimo_audio_mic_ts = base - 10.0
+        estado.mic_em_transcricao = 0
+        estado.ultima_fala_guia_ts = base - 20.0
+        estado.voz_falando = False
+
+        # Destino ainda ausente e mesma assinatura: não repete.
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert falas == []
+        assert "destino=porta:ausente" in estado.ultima_orientacao_proativa
+
+        # Destino aparece à esquerda: 1ª leitura registra a candidata; após
+        # persistir, a mudança material gera fala proativa curta.
+        t1 = base + 15.0
+        relogio["agora"] = t1
+        estado.camera_frame_ts = t1
+        estado.ultimos_obstaculos = [
+            _obs("door", zona="left", distancia=1.5, rel=0.5)
+        ]
+        estado.guia_destino = back_end.descrever_destino(
+            destino, estado.ultimos_obstaculos
+        )
+        assert back_end._tentar_atualizacao_proativa() is False
+        assert falas == []
+        assert "destino=porta:left" in estado.proatividade_candidata
+        t2 = t1 + back_end._PROATIVIDADE_ESTABILIDADE_S + 0.1
+        relogio["agora"] = t2
+        estado.camera_frame_ts = t2
+        estado.ultima_fala_usuario_ts = t2 - 10.0
+        estado.ultimo_audio_mic_ts = t2 - 10.0
+        assert back_end._tentar_atualizacao_proativa() is True
+        assert len(falas) == 1
+        assert "Atualização automática de caminho para o destino porta" in falas[-1]
+        assert "Pedido de destino ativo: porta." in falas[-1]
+        assert "Orientação para o destino: Destino pedido: porta." in falas[-1]
+        assert "Gire devagar o corpo para a esquerda" in falas[-1] or (
+            "gire devagar o corpo para a esquerda" in falas[-1]
+        )
+        assert "destino=porta:left" in estado.ultima_orientacao_proativa
+    finally:
+        if estado.fala_lock.locked():
+            estado.fala_lock.release()
+        for campo, valor in salvo.items():
+            setattr(estado, campo, valor)
+
+
+def test_falar_ativa_modo_caminho_e_descricao_detalhada_so_sob_pedido(
+    back_end, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    estado = back_end.estado
+    campos = (
+        "camera_ativa",
+        "descricao_camera",
+        "camera_frame_ts",
+        "orientacao_caminho",
+        "depth_status",
+        "motion_status",
+        "frame_limpo",
+        "frame_limpo_ts",
+        "qualidade_status",
+        "destino_ativo",
+        "destino_ativo_ts",
+        "guia_destino",
+        "ultimos_obstaculos",
+        "agente",
+        "nemotron_conectado",
+        "orientacao_ativa_ts",
+        "ultima_orientacao_proativa",
+        "proatividade_em_andamento",
+        "proatividade_candidata",
+        "proatividade_candidata_desde",
+        "mic_em_transcricao",
+        "ultima_fala_usuario_ts",
+        "ultima_fala_guia_ts",
+    )
+    salvo = {campo: getattr(estado, campo) for campo in campos}
+    falas: list[str] = []
+    chamadas_vlm: list = []
+    lock_na_fala: list[bool] = []
+
+    class _FakeAgente:
+        def falar(self, texto, voice_id=None):
+            lock_na_fala.append(estado.fala_lock.locked())
+            falas.append(texto)
+            return True
+
+        def interromper(self):
+            return True
+
+        def esta_conectado(self):
+            return True
+
+    def _vlm_fake(*args, **kwargs):
+        assert estado.fala_lock.locked()
+        chamadas_vlm.append(args)
+        return "detalhe visual de teste"
+
+    try:
+        estado.camera_ativa = True
+        estado.descricao_camera = (
+            "Câmera ativa. Pessoas detectadas agora: nenhuma (contagem "
+            "aproximada). Outros objetos detectados: cadeira à frente, "
+            "aparentemente perto."
+        )
+        estado.camera_frame_ts = time.time()
+        estado.orientacao_caminho = (
+            "Objetos por direção: à esquerda nenhum objeto identificado; "
+            "à frente há cadeira (aparentemente perto); à direita nenhum "
+            "objeto identificado. A câmera indica mais espaço aparente à "
+            "direita."
+        )
+        estado.depth_status = {"modelo": "dav2_small", "is_metric": False}
+        estado.motion_status = {"approaching": False}
+        estado.frame_limpo = None
+        estado.frame_limpo_ts = 0.0
+        estado.qualidade_status = None
+        estado.destino_ativo = None
+        estado.destino_ativo_ts = 0.0
+        estado.guia_destino = None
+        estado.ultimos_obstaculos = [
+            _obs("chair", zona="center", distancia=2.0, rel=0.5)
+        ]
+        estado.agente = _FakeAgente()
+        estado.nemotron_conectado = True
+        estado.orientacao_ativa_ts = 0.0
+        estado.ultima_orientacao_proativa = ""
+        estado.proatividade_em_andamento = False
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        estado.mic_em_transcricao = 0
+        estado.ultima_fala_usuario_ts = 0.0
+        estado.ultima_fala_guia_ts = 0.0
+
+        monkeypatch.setattr(back_end, "_consultar_vlm", _vlm_fake)
+        client = TestClient(back_end.app)
+
+        r1 = client.post("/falar", json={"texto": "Para onde eu vou?"})
+        assert r1.status_code == 200
+        assert chamadas_vlm == []
+        assert lock_na_fala == [True]
+        assert "Atualização automática" not in falas[-1]
+        assert "Formato: responda curto" in falas[-1]
+        assert "Orientação aproximada de caminho pela câmera:" in falas[-1]
+        assert estado.orientacao_ativa_ts > 0.0
+        assert estado.ultima_orientacao_proativa
+        assert estado.ultima_fala_guia_ts > 0.0
+
+        r2 = client.post(
+            "/falar", json={"texto": "Descreva o ambiente em detalhes"}
+        )
+        assert r2.status_code == 200
+        assert len(chamadas_vlm) == 1
+        assert lock_na_fala == [True, True]
+        assert "pediu descrição ou detalhes" in falas[-1]
+        assert (
+            "Descrição visual detalhada da câmera (VLM): detalhe visual de teste"
+            in falas[-1]
+        )
+
+        r3 = client.post("/falar", json={"texto": "cheguei"})
+        assert r3.status_code == 200
+        assert estado.destino_ativo is None
+        assert estado.orientacao_ativa_ts == 0.0
+        assert estado.ultima_orientacao_proativa == ""
+        assert estado.proatividade_candidata == ""
+        assert "Pedido de destino ativo" not in falas[-1]
+    finally:
+        if estado.fala_lock.locked():
+            estado.fala_lock.release()
+        for campo, valor in salvo.items():
+            setattr(estado, campo, valor)
+
+
+def test_falar_interrompe_proatividade_em_andamento(back_end, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    estado = back_end.estado
+    campos = (
+        "camera_ativa",
+        "descricao_camera",
+        "camera_frame_ts",
+        "orientacao_caminho",
+        "depth_status",
+        "motion_status",
+        "frame_limpo",
+        "frame_limpo_ts",
+        "qualidade_status",
+        "destino_ativo",
+        "destino_ativo_ts",
+        "guia_destino",
+        "ultimos_obstaculos",
+        "agente",
+        "nemotron_conectado",
+        "proatividade_em_andamento",
+        "ultima_fala_usuario_ts",
+    )
+    salvo = {campo: getattr(estado, campo) for campo in campos}
+    eventos: list[str] = []
+
+    class _FakeAgente:
+        def falar(self, texto, voice_id=None):
+            eventos.append("falar")
+            return True
+
+        def interromper(self):
+            eventos.append("interromper")
+            return True
+
+        def esta_conectado(self):
+            return True
+
+    try:
+        estado.camera_ativa = False
+        estado.destino_ativo = None
+        estado.destino_ativo_ts = 0.0
+        estado.guia_destino = None
+        estado.agente = _FakeAgente()
+        estado.nemotron_conectado = True
+        estado.proatividade_em_andamento = True
+        estado.ultima_fala_usuario_ts = 0.0
+        monkeypatch.setattr(back_end, "_consultar_vlm", lambda *a, **k: None)
+        client = TestClient(back_end.app)
+        r = client.post("/falar", json={"texto": "Qual a cor da camisa?"})
+        assert r.status_code == 200
+        assert eventos == ["interromper", "falar"]
+        assert estado.ultima_fala_usuario_ts > 0.0
+    finally:
+        if estado.fala_lock.locked():
+            estado.fala_lock.release()
+        for campo, valor in salvo.items():
+            setattr(estado, campo, valor)

@@ -8,8 +8,10 @@ Servidor FastAPI que roda localmente no host Windows e:
    um VLM local (Ollama) para detalhes como cores, roupas e textos
 3. Gera eventos espaciais (mapa 2.5D + alertas) e registra os alertas em log
 4. Usa o Nemotron Voice Agent (WSS localhost:7860) como guia falado em pt-BR:
-   o agente fala quando o usuário pede (apresentação, microfone ou texto);
-   os alertas da câmera apenas são registrados (não disparam voz sozinhos)
+   o agente fala quando o usuário pede (apresentação, microfone ou texto) e,
+   enquanto há destino ativo ou pedido recente de orientação de caminho,
+   envia atualizações proativas curtas quando a cena muda; alertas isolados
+   da câmera continuam apenas registrados em log (não disparam voz sozinhos)
 5. Repassa o áudio PCM (response.output_audio.delta) e as transcrições para o
    navegador via WebSocket /ws, onde o HTML toca a voz com Web Audio API
 6. Expõe endpoints HTTP para o HTML (centro de comando):
@@ -136,6 +138,7 @@ app = FastAPI(title="Centro de Comando — Óculos Assistivos")
 async def _capturar_loop():
     global http_loop
     http_loop = asyncio.get_running_loop()
+    _iniciar_thread_proatividade()
 
 app.add_middleware(
     CORSMiddleware,
@@ -181,6 +184,9 @@ class Estado:
         self.camera_ativa = False
         self.camera_fonte: int | str | None = None
         self.camera_rotacao: int = 0
+        # Controle de fala: serializa pedidos do usuário e atualizações
+        # proativas para nunca sobrepor duas respostas do Nemotron.
+        self.fala_lock = threading.Lock()
         self.nemotron_conectado = False
         self.voz_falando = False
         self.captura_thread: Optional[threading.Thread] = None
@@ -213,6 +219,17 @@ class Estado:
         self.destino_ativo: Optional[dict] = None
         self.destino_ativo_ts: float = 0.0
         self.guia_destino: Optional[str] = None
+        # Modo de orientação de caminho (pedido sem destino explícito) e
+        # controle das atualizações proativas curtas enquanto o guia acompanha.
+        self.orientacao_ativa_ts: float = 0.0
+        self.ultima_orientacao_proativa: str = ""
+        self.proatividade_em_andamento: bool = False
+        self.proatividade_candidata: str = ""
+        self.proatividade_candidata_desde: float = 0.0
+        self.ultima_fala_usuario_ts: float = 0.0
+        self.ultimo_audio_mic_ts: float = 0.0
+        self.mic_em_transcricao: int = 0
+        self.ultima_fala_guia_ts: float = 0.0
         self.ultimo_alerta: Optional[str] = None
         self.descricao_camera: Optional[str] = None
         self.orientacao_caminho: Optional[str] = None
@@ -227,6 +244,7 @@ class Estado:
         self.denoiser = SupressorRuido()
         self.qualidade_status = None
         self.vad_prewarm_iniciado = False
+        self.vlm_prewarm_iniciado = False
         self.ws_clients: set[asyncio.Queue] = set()
 
 estado = Estado()
@@ -258,7 +276,11 @@ def log(texto: str, tipo: str = "info") -> None:
 
 def adicionar_alerta(mensagem: str) -> None:
     """Registra alerta apenas no log — não dispara TTS automaticamente.
-    O guia só fala quando o usuário solicita (apresentação ou pergunta)."""
+
+    A voz do guia responde a pedidos do usuário (apresentação, pergunta,
+    destino ou modo de orientação de caminho); alertas isolados não
+    interrompem nem falam sozinhos.
+    """
     ts = datetime.datetime.now().strftime("%H:%M:%S")
     estado.alertas_recentes.append(f"[{ts}] {mensagem}")
     estado.ultimo_alerta = mensagem
@@ -844,8 +866,9 @@ def _obter_destino_ativo(agora: Optional[float] = None) -> Optional[dict]:
 
 _REGRA_CONDUCAO_DESTINO = (
     "Condução a destino: quando o usuário pedir para chegar, ir ou ser guiado "
-    "até um destino, responda em até 3 frases curtas usando somente a "
-    "'Orientação para o destino' e a 'Orientação aproximada de caminho'. Se o "
+    "até um destino, responda em até 2 frases curtas (até 30 palavras) usando "
+    "somente a 'Orientação para o destino' e a 'Orientação aproximada de "
+    "caminho'. Se o "
     "destino foi encontrado, diga onde está (zona e proximidade) e dê o próximo "
     "passo prático e gradual indicado, citando obstáculos na mesma direção. Se "
     "não foi encontrado, diga que não o identificou na imagem atual, não invente "
@@ -855,6 +878,354 @@ _REGRA_CONDUCAO_DESTINO = (
     "cão-guia; nunca diga que o caminho está livre, é seguro, que pode seguir ou "
     "atravessar."
 )
+
+# ============================================================
+# Orientação de caminho proativa e formato das respostas
+# ============================================================
+_ORIENTACAO_ATIVA_TTL_S = 120.0
+_PROATIVIDADE_COOLDOWN_S = 10.0
+_PROATIVIDADE_ESPERA_USUARIO_S = 2.0
+_PROATIVIDADE_ESPERA_MIC_S = 1.2
+_PROATIVIDADE_CAMERA_FRESCA_S = 5.0
+_PROATIVIDADE_ESTABILIDADE_S = 1.5
+_PROATIVIDADE_POLL_S = 0.5
+_ZONAS_ORIENTACAO = ("left", "center", "right")
+
+_PEDIDO_ORIENTACAO_CAMINHO_RE = re.compile(
+    r"\b(?:para onde|qual (?:e )?o caminho|me guie|me guia|me oriente|"
+    r"me orienta|como sigo|como continuo|tem algo no caminho|"
+    r"tem algum obstaculo|tem obstaculo|o que tem no caminho|"
+    r"o que tem (?:aqui )?(?:na |a )?(?:minha |nossa )?frente|posso seguir|"
+    r"qual (?:e )?a direcao|me mostre o caminho|caminho|passagem)\b"
+)
+
+_CONTINUACAO_CAMINHO_RE = re.compile(
+    r"^(?:e agora(?: o que (?:eu )?faco)?|e depois|e ai|e entao|"
+    r"continue|continua|siga|segue|proximo passo|qual o proximo passo|"
+    r"me guie|me guia|me ajude|me ajuda|o que (?:eu )?faco agora|"
+    r"pode falar|fala|fale)$"
+)
+
+_TERMOS_DESCRICAO_DETALHADA_RE = re.compile(
+    r"\b(?:descreva|descreve|descrever|descricao|detalhe|detalhes|"
+    r"detalhado|detalhada|detalhar|detalha|liste|listar|relacione|"
+    r"enumere|o que (?:voce|vc) (?:esta|ta) vendo|o que tem no ambiente|"
+    r"o que tem ao redor|o que ha no ambiente|visao geral)\b"
+)
+
+
+def _orientacao_ativa(agora: Optional[float] = None) -> bool:
+    """True com destino ativo ou pedido recente de orientação de caminho."""
+    agora = time.time() if agora is None else float(agora)
+    if _obter_destino_ativo(agora) is not None:
+        return True
+    ts = float(getattr(estado, "orientacao_ativa_ts", 0.0) or 0.0)
+    return ts > 0.0 and (agora - ts) <= _ORIENTACAO_ATIVA_TTL_S
+
+
+def _resetar_proatividade() -> None:
+    """Esquece a última orientação falada e qualquer candidata pendente."""
+    estado.ultima_orientacao_proativa = ""
+    estado.proatividade_candidata = ""
+    estado.proatividade_candidata_desde = 0.0
+
+
+def _limpar_orientacao_ativa() -> None:
+    estado.orientacao_ativa_ts = 0.0
+    _resetar_proatividade()
+
+
+def _eh_pedido_orientacao_caminho(
+    texto: str, agora: Optional[float] = None
+) -> bool:
+    """Detecta pedido de orientação de caminho sem destino específico."""
+    norm = _normalizar_texto(texto)
+    if not norm or _FIM_DESTINO_RE.match(norm):
+        return False
+    if _PEDIDO_ORIENTACAO_CAMINHO_RE.search(norm):
+        return True
+    return bool(
+        _CONTINUACAO_CAMINHO_RE.match(norm) and _orientacao_ativa(agora)
+    )
+
+
+def _pedido_descricao_detalhada(texto: str) -> bool:
+    """True quando o usuário pede descrição/detalhes explicitamente."""
+    norm = _normalizar_texto(texto)
+    return bool(norm and _TERMOS_DESCRICAO_DETALHADA_RE.search(norm))
+
+
+def _distancia_ordenacao(o) -> float:
+    try:
+        return float(getattr(o, "distance_m", 99.0))
+    except (TypeError, ValueError):
+        return 99.0
+
+
+def _bucket_proximidade_orientacao(o) -> str:
+    """Faixa grosseira de proximidade para detectar mudança material."""
+    if getattr(o, "distance_is_metric", False):
+        d = _distancia_ordenacao(o)
+        if d <= 1.0:
+            return "ate1m"
+        if d <= 2.0:
+            return "1a2m"
+        if d <= 3.5:
+            return "2a3_5m"
+        return "acima3_5m"
+    try:
+        rel = float(getattr(o, "rel_proximity", 0.0))
+    except (TypeError, ValueError):
+        rel = 0.0
+    if rel >= 0.75:
+        return "rel_muito_perto"
+    if rel >= 0.45:
+        return "rel_perto"
+    if rel >= 0.20:
+        return "rel_medio"
+    return "rel_fundo"
+
+
+def _assinatura_orientacao_atual(agora: Optional[float] = None) -> str:
+    """Resumo estável da orientação atual para detectar mudança material.
+
+    Inclui a direção com mais espaço aparente, o estado do destino ativo e o
+    objeto mais próximo por zona, em faixas de proximidade — não usa a frase
+    inteira (que contém distâncias métricas variáveis) para evitar repetição.
+    """
+    agora = time.time() if agora is None else float(agora)
+    if not estado.camera_ativa:
+        return ""
+    orient = str(estado.orientacao_caminho or "").strip()
+    guia_destino = str(estado.guia_destino or "").strip()
+    destino = _obter_destino_ativo(agora)
+    if not orient and not guia_destino and destino is None:
+        return ""
+
+    partes: list[str] = []
+    match_direcao = re.search(
+        r"mais espaço aparente (à esquerda|à frente|à direita)", orient
+    )
+    if match_direcao:
+        partes.append("direcao=" + match_direcao.group(1))
+    elif "não identifica uma direção" in orient:
+        partes.append("direcao=indefinida")
+    elif orient:
+        partes.append("direcao=presente")
+    else:
+        partes.append("direcao=sem_orientacao")
+
+    obstaculos = list(estado.ultimos_obstaculos or [])
+    if destino is not None:
+        rotulo = str(destino.get("rotulo") or "destino")
+        classes = {str(c) for c in (destino.get("classes") or [])}
+        encontrados = [
+            o for o in obstaculos
+            if str(getattr(o, "class_name", "")) in classes
+        ]
+        if encontrados:
+            alvo = min(
+                encontrados,
+                key=lambda o: (
+                    _distancia_ordenacao(o),
+                    -float(getattr(o, "confidence", 0.0) or 0.0),
+                ),
+            )
+            partes.append(
+                f"destino={rotulo}:{getattr(alvo, 'zone', '?')}:"
+                f"{_bucket_proximidade_orientacao(alvo)}"
+            )
+        else:
+            partes.append(f"destino={rotulo}:ausente")
+
+    por_zona: dict[str, tuple] = {}
+    for o in obstaculos:
+        zona = str(getattr(o, "zone", ""))
+        if zona not in _ZONAS_ORIENTACAO:
+            continue
+        chave = (
+            _distancia_ordenacao(o),
+            str(getattr(o, "class_name", "")),
+            _bucket_proximidade_orientacao(o),
+        )
+        if zona not in por_zona or chave < por_zona[zona]:
+            por_zona[zona] = chave
+    for zona in _ZONAS_ORIENTACAO:
+        if zona in por_zona:
+            _, classe, bucket = por_zona[zona]
+            partes.append(f"{zona}={classe}:{bucket}")
+        else:
+            partes.append(f"{zona}=vazio")
+    return "|".join(partes)
+
+
+def _montar_instrucao_proativa(agora: Optional[float] = None) -> Optional[str]:
+    """Mensagem curta que pede ao guia uma atualização proativa de caminho."""
+    agora = time.time() if agora is None else float(agora)
+    orient = str(estado.orientacao_caminho or "").strip()
+    destino = _obter_destino_ativo(agora)
+    if not orient and destino is None:
+        return None
+    if destino is not None:
+        rotulo = str(destino.get("rotulo") or "destino")
+        return (
+            f"Atualização automática de caminho para o destino {rotulo}. "
+            "Responda agora em uma única frase curta, em português do Brasil, "
+            "com no máximo 18 palavras, usando somente o contexto atual: diga "
+            f"se a câmera encontrou {rotulo} e, se encontrou, informe a zona e "
+            "a proximidade aproximadas e o próximo passo gradual com bengala "
+            "ou cão-guia; se não encontrou, diga que não identificou agora e "
+            "sugira girar devagar o corpo e a câmera, sem inventar direção. "
+            "Não faça perguntas, não se reapresente, não descreva outros "
+            "detalhes e nunca diga que o caminho está livre, é seguro ou que "
+            "pode seguir ou atravessar."
+        )
+    return (
+        "Atualização automática de orientação de caminho. Responda agora em "
+        "uma única frase curta, em português do Brasil, com no máximo 18 "
+        "palavras, usando somente o contexto atual: diga qual direção a câmera "
+        "indica como tendo mais espaço aparente (ou que não identifica uma "
+        "direção) e, se houver, cite o obstáculo mais próximo na direção da "
+        "frente; deixe claro que é aproximado e use bengala ou cão-guia. Não "
+        "faça perguntas, não se reapresente, não descreva o ambiente em "
+        "detalhes e nunca diga que o caminho está livre, é seguro ou que pode "
+        "seguir ou atravessar."
+    )
+
+
+def _pode_falar_proativamente(agora: float) -> bool:
+    """Verifica todas as condições para uma atualização proativa de caminho."""
+    if getattr(estado, "proatividade_em_andamento", False):
+        return False
+    if int(getattr(estado, "mic_em_transcricao", 0) or 0) > 0:
+        return False
+    if not estado.camera_ativa:
+        return False
+    if not estado.nemotron_conectado or not _agente_vivo(estado.agente):
+        return False
+    if not _orientacao_ativa(agora):
+        return False
+    if not (
+        estado.orientacao_caminho
+        or estado.guia_destino
+        or _obter_destino_ativo(agora) is not None
+    ):
+        return False
+    frame_ts = float(getattr(estado, "camera_frame_ts", 0.0) or 0.0)
+    if frame_ts <= 0.0 or (agora - frame_ts) > _PROATIVIDADE_CAMERA_FRESCA_S:
+        return False
+    if estado.voz_falando:
+        return False
+    if (agora - float(getattr(estado, "ultima_fala_usuario_ts", 0.0) or 0.0)) < _PROATIVIDADE_ESPERA_USUARIO_S:
+        return False
+    if (agora - float(getattr(estado, "ultimo_audio_mic_ts", 0.0) or 0.0)) < _PROATIVIDADE_ESPERA_MIC_S:
+        return False
+    if (agora - float(getattr(estado, "ultima_fala_guia_ts", 0.0) or 0.0)) < _PROATIVIDADE_COOLDOWN_S:
+        return False
+    return True
+
+
+def _candidato_proativo_estavel(assinatura: str, agora: float) -> bool:
+    """Aceita a mudança só depois que ela persiste por alguns ciclos.
+
+    Atualiza a candidata mesmo enquanto a fala está bloqueada (cooldown, voz
+    ativa, microfone), para que uma mudança real já esteja confirmada quando
+    o bloqueio terminar. Uma oscilação passageira do detector é descartada.
+    """
+    if not assinatura:
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        return False
+    if assinatura == (estado.ultima_orientacao_proativa or ""):
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        return False
+    if assinatura != (estado.proatividade_candidata or ""):
+        estado.proatividade_candidata = assinatura
+        estado.proatividade_candidata_desde = agora
+        return False
+    desde = float(getattr(estado, "proatividade_candidata_desde", 0.0) or 0.0)
+    return (agora - desde) >= _PROATIVIDADE_ESTABILIDADE_S
+
+
+def _tentar_atualizacao_proativa(agora: Optional[float] = None) -> bool:
+    """Fala uma atualização curta quando o caminho muda de forma material.
+
+    Serializa com /falar por ``estado.fala_lock`` e nunca interrompe o usuário.
+    Retorna True somente quando uma fala proativa foi enviada com sucesso.
+    """
+    agora = time.time() if agora is None else float(agora)
+    if not estado.camera_ativa or not _orientacao_ativa(agora):
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
+        return False
+    assinatura = _assinatura_orientacao_atual(agora)
+    if not _candidato_proativo_estavel(assinatura, agora):
+        return False
+    if not _pode_falar_proativamente(agora):
+        return False
+    if not estado.fala_lock.acquire(blocking=False):
+        return False
+    try:
+        if not _pode_falar_proativamente(agora):
+            return False
+        assinatura = _assinatura_orientacao_atual(agora)
+        if not _candidato_proativo_estavel(assinatura, agora):
+            return False
+        instrucao = _montar_instrucao_proativa(agora)
+        if not instrucao:
+            return False
+        agente = estado.agente
+        if agente is None:
+            return False
+        estado.proatividade_em_andamento = True
+        ok = False
+        try:
+            ok = bool(
+                agente.falar(
+                    _montar_texto_com_contexto(
+                        instrucao, formato_proativo=True
+                    )
+                )
+            )
+        except Exception as exc:
+            log(f"Falha na atualização proativa de caminho: {exc}", "erro")
+        finally:
+            estado.proatividade_em_andamento = False
+            estado.ultima_fala_guia_ts = time.time()
+        if ok:
+            estado.ultima_orientacao_proativa = assinatura
+            estado.proatividade_candidata = ""
+            estado.proatividade_candidata_desde = 0.0
+            log("Atualização proativa de caminho enviada ao guia", "voz")
+            return True
+        log("Nemotron não falou na atualização proativa de caminho", "voz")
+        return False
+    finally:
+        estado.fala_lock.release()
+
+
+_proatividade_thread: Optional[threading.Thread] = None
+
+
+def _loop_proatividade() -> None:
+    """Thread de fundo: acompanha o caminho e fala só quando há mudança."""
+    while True:
+        time.sleep(_PROATIVIDADE_POLL_S)
+        try:
+            _tentar_atualizacao_proativa()
+        except Exception as exc:
+            logger.warning("Erro no loop de proatividade do guia: %s", exc)
+
+
+def _iniciar_thread_proatividade() -> None:
+    global _proatividade_thread
+    if _proatividade_thread is not None and _proatividade_thread.is_alive():
+        return
+    _proatividade_thread = threading.Thread(
+        target=_loop_proatividade, daemon=True, name="proatividade-guia"
+    )
+    _proatividade_thread.start()
 
 
 def _pergunta_visual(texto: str) -> bool:
@@ -925,6 +1296,94 @@ _REGRA_CONTEXTO_ATUAL = (
     "visuais citados em respostas anteriores que não apareçam aqui."
 )
 
+_REGRA_FORA_DO_EIXO = (
+    "Este pedido não é sobre a câmera, o ambiente, orientação de caminho nem "
+    "leitura de texto. Responda curto e direto apenas ao pedido do usuário, "
+    "em português do Brasil. Não mencione câmera, objetos, pessoas, roupas, "
+    "cores, caminho ou qualquer informação do histórico da conversa; não "
+    "repita nem parafraseie a frase do usuário antes de responder. Ignore "
+    "respostas anteriores sobre a câmera."
+)
+
+# Âncoras fortes de cena: se aparecerem, o pedido é tratado como visual/mesmo
+# que alguma expressão de conversa geral também combine (ex.: "me conta uma
+# piada sobre a cadeira" continua sendo tratado dentro do eixo da câmera).
+_ANCORAS_CENA_RE = re.compile(
+    r"\b(?:camera|imagem|foto|vendo|esta vendo|consegue ver|pode ver|"
+    r"minha frente|na frente|a minha frente|ao meu redor|a minha esquerda|"
+    r"a minha direita|a esquerda|a direita|atras de mim|perto de mim|aqui|"
+    r"ambiente|cena|descreva|descreve|descricao|detalhe|detalhes|detalhado|"
+    r"detalhada|leia|ler|escrito|escrita|placa|placas|letreiro|rotulo|"
+    r"caminho|para onde|me guie|me guia|me leve|me leva|obstaculo|"
+    r"obstaculos|degrau|degraus|buraco|buracos|pessoa|pessoas|alguem|"
+    r"sozinho|sozinha|cadeira|cadeiras|mesa|mesas|porta|portas|janela|"
+    r"janelas|parede|paredes|chao|piso|escada|escadas|rampa|rampas|"
+    r"lixeira|caixa|garrafa|copo|cor|cores|roupa|roupas|camisa|camisas|"
+    r"camiseta|camisetas|calca|sapato|tenis|cabelo|cabelos|rosto|rostos|"
+    r"expressao|iluminacao|luz|escuro|escura|claro|clara|carro|carros|"
+    r"onibus|bicicleta|bicicletas|moto|faixa|semaforo|quantas pessoas|"
+    r"quantos objetos|o que tem|o que ha)\b"
+)
+# Pedidos claramente de conhecimento geral/conversa, fora do eixo da câmera.
+# Só valem quando não há âncora forte de cena (ver acima).
+_TERMOS_CONVERSA_GERAL_RE = re.compile(
+    r"\b(?:"
+    r"piada|piadas|"
+    r"que horas|que dia (?:e )?hoje|que data (?:e )?hoje|"
+    r"qual (?:e )?a capital|"
+    r"quem (?:descobriu|inventou|criou|escreveu|pintou|fundou)|"
+    r"quanto (?:e|vale|fica|sao|custa|da)|"
+    r"calcule|calcula|resultado de|raiz quadrada|tabuada|"
+    r"quantos anos (?:voce|vc) tem|"
+    r"quantos (?:planetas|continentes|ossos|dias|meses|minutos|segundos)|"
+    r"traduz(?:a|ir)?|traducao|o que significa|qual (?:e )?o significado|"
+    r"qual (?:e )?o seu nome|quem (?:e )?voce|"
+    r"o que (?:voce|vc) (?:e|faz|pode fazer|sabe fazer)|"
+    r"(?:conte|conta|fale|fala|diga|diz) (?:uma |um )?"
+    r"(?:historia|curiosidade|fato)"
+    r")\b"
+)
+
+
+def _pedido_fora_do_eixo(
+    texto: str, agora: Optional[float] = None
+) -> bool:
+    """True quando o pedido não depende da câmera nem do trajeto.
+
+    Usado para montar um contexto mínimo e impedir que o LLM puxe objetos,
+    pessoas ou detalhes do contexto da câmera/histórico em pedidos de
+    conhecimento geral, piadas, hora, cálculo ou bate-papo.
+    """
+    norm = _normalizar_texto(texto)
+    if not norm:
+        return False
+    if _ANCORAS_CENA_RE.search(norm):
+        return False
+    if _TERMOS_CONVERSA_GERAL_RE.search(norm):
+        return True
+    if (
+        _pergunta_visual(texto)
+        or _pedido_leitura(texto)
+        or _pedido_descricao_detalhada(texto)
+    ):
+        return False
+    if _eh_pedido_orientacao_caminho(texto, agora):
+        return False
+    try:
+        destino = detectar_destino_pedido(texto, _obter_destino_ativo(agora))
+    except Exception:
+        destino = None
+    if isinstance(destino, dict) and destino.get("rotulo"):
+        return False
+    if _orientacao_ativa(agora) and (
+        _CONTINUACAO_DESTINO_RE.match(norm)
+        or _CONTINUACAO_CAMINHO_RE.match(norm)
+    ):
+        return False
+    if _INTENCAO_DESTINO_RE.search(norm):
+        return False
+    return True
+
 
 def _montar_texto_com_contexto(
     pergunta: str,
@@ -932,6 +1391,8 @@ def _montar_texto_com_contexto(
     *,
     texto_ocr: Optional[str] = None,
     qualidade=None,
+    formato_proativo: bool = False,
+    formato_resposta: bool = True,
 ) -> str:
     """Anexa ao pedido do usuário o contexto atual da câmera dos óculos.
 
@@ -942,6 +1403,17 @@ def _montar_texto_com_contexto(
     sejam reaproveitados como se fossem da cena atual.
     """
     agora = time.time()
+    if not formato_proativo and _pedido_fora_do_eixo(pergunta, agora):
+        linhas = [
+            "Contexto atual da câmera dos óculos: NÃO usar neste pedido.",
+            f"- Regra: {_REGRA_FORA_DO_EIXO}",
+        ]
+        if formato_resposta:
+            linhas.append(
+                "- Formato: responda curto, em até 2 frases curtas (até 25 "
+                "palavras); não descreva a câmera nem o ambiente."
+            )
+        return "\n".join(linhas) + f"\n\nPedido do usuário: {pergunta}"
     linhas = ["Contexto atual da câmera dos óculos:"]
     if not estado.camera_ativa or estado.descricao_camera is None:
         linhas.append(
@@ -1014,6 +1486,26 @@ def _montar_texto_com_contexto(
                 "- Texto lido pela câmera (OCR): nenhum texto legível encontrado."
             )
     linhas.append(f"- Regra: {_REGRA_CONTEXTO_ATUAL}")
+    if formato_proativo:
+        linhas.append(
+            "- Formato desta atualização proativa (prevalece sobre o formato "
+            "padrão): responda em uma única frase curta (até 18 palavras), sem "
+            "perguntas, sem se reapresentar e sem descrição detalhada do "
+            "ambiente; use somente o contexto atual."
+        )
+    elif formato_resposta and _pedido_descricao_detalhada(pergunta):
+        linhas.append(
+            "- Formato: o usuário pediu descrição ou detalhes; pode responder "
+            "em até 3 frases curtas (até 50 palavras), listando pessoas e "
+            "objetos do contexto atual, sem inventar."
+        )
+    elif formato_resposta:
+        linhas.append(
+            "- Formato: responda curto, em até 2 frases curtas (até 25 "
+            "palavras); só descreva o ambiente em detalhes, liste objetos/"
+            "pessoas ou amplie detalhes visuais se o usuário pedir descrição "
+            "ou detalhes explicitamente."
+        )
     texto = "\n".join(linhas) + f"\n\nPedido do usuário: {pergunta}"
     if descricao_vlm:
         texto += (
@@ -1857,6 +2349,21 @@ def _preparar_agente_fala():
     return novo
 
 
+def _interromper_proatividade_em_andamento() -> bool:
+    """Interrompe só uma atualização proativa em curso (não fala do usuário)."""
+    if not estado.proatividade_em_andamento:
+        return False
+    agente = estado.agente
+    if agente is None:
+        return False
+    try:
+        agente.interromper()
+    except Exception:
+        return False
+    log("Atualização proativa interrompida por pedido do usuário", "voz")
+    return True
+
+
 def _ambiente_status() -> dict:
     """Resumo estruturado do ambiente atual (pessoas, objetos e frescor)."""
     if not estado.camera_ativa:
@@ -1913,6 +2420,11 @@ def status():
             estado.nemotron_conectado and _agente_vivo(estado.agente)
         ),
         "voz_falando": estado.voz_falando,
+        "orientacao_ativa": _orientacao_ativa(),
+        "proatividade_em_andamento": bool(estado.proatividade_em_andamento),
+        "ultima_fala_guia_ts": float(
+            getattr(estado, "ultima_fala_guia_ts", 0.0) or 0.0
+        ),
         "ultimo_alerta": estado.ultimo_alerta,
         "total_alertas": len(estado.alertas_recentes),
         "total_logs": len(estado.logs),
@@ -2064,6 +2576,7 @@ def desconectar():
         estado.nemotron_conectado = False
         estado.voz_falando = False
         estado.guia = None
+        _limpar_orientacao_ativa()
         log("Nemotron desconectado", "ok")
         return JSONResponse({"ok": True, "mensagem": "Nemotron desconectado"})
     except Exception as exc:
@@ -2071,7 +2584,18 @@ def desconectar():
 
 @app.post("/falar")
 def falar(cmd: ComandoFalar):
-    """Envia texto para o Nemotron falar (guia)."""
+    """Envia texto para o Nemotron falar (guia).
+
+    Pedido explícito do usuário tem prioridade sobre atualizações proativas:
+    interrompe uma proatividade em curso e segura ``fala_lock`` já durante a
+    preparação do contexto (OCR/VLM), para que nenhuma fala proativa se
+    encaixe entre a montagem do contexto e a resposta pedida.
+    """
+    if not cmd.texto.strip():
+        return JSONResponse({"ok": False, "erro": "Texto vazio"}, status_code=400)
+    agora_pedido = time.time()
+    estado.ultima_fala_usuario_ts = agora_pedido
+    _interromper_proatividade_em_andamento()
     # Referência local evita corrida se /desconectar zerar estado.agente
     # enquanto o OCR/VLM preparam o contexto desta fala.
     tinha_agente = estado.agente is not None
@@ -2088,13 +2612,24 @@ def falar(cmd: ComandoFalar):
             },
             status_code=502 if tinha_agente else 400,
         )
-    if not cmd.texto.strip():
-        return JSONResponse({"ok": False, "erro": "Texto vazio"}, status_code=400)
+    with estado.fala_lock:
+        return _executar_fala_usuario(cmd, agente, agora_pedido)
 
+
+def _executar_fala_usuario(cmd: ComandoFalar, agente, agora_pedido: float):
+    """Monta o contexto e fala pelo agente; chamado com ``fala_lock`` preso."""
+    pedido_orientacao_caminho = _eh_pedido_orientacao_caminho(
+        cmd.texto, agora_pedido
+    )
+    fora_do_eixo = _pedido_fora_do_eixo(cmd.texto, agora_pedido)
     qualidade = None
     texto_ocr: Optional[str] = None
     quer_leitura = _pedido_leitura(cmd.texto)
-    if estado.camera_ativa and estado.frame_limpo is not None:
+    if (
+        not fora_do_eixo
+        and estado.camera_ativa
+        and estado.frame_limpo is not None
+    ):
         qualidade = avaliar_qualidade(estado.frame_limpo)
         estado.qualidade_status = qualidade
         if quer_leitura and ocr_ativo() and estado.ocr.disponivel:
@@ -2124,15 +2659,21 @@ def falar(cmd: ComandoFalar):
     )
     if isinstance(destino_pedido, dict):
         if destino_pedido.get("limpar"):
+            tinha_orientacao = bool(
+                getattr(estado, "orientacao_ativa_ts", 0.0)
+            )
             if estado.destino_ativo is not None:
                 log(
                     "Orientação a destino encerrada: "
                     f"{estado.destino_ativo.get('rotulo')}",
                     "voz",
                 )
+            elif tinha_orientacao:
+                log("Orientação de caminho encerrada", "voz")
             estado.destino_ativo = None
             estado.destino_ativo_ts = 0.0
             estado.guia_destino = None
+            _limpar_orientacao_ativa()
         elif destino_pedido.get("rotulo"):
             anterior = (
                 estado.destino_ativo
@@ -2145,7 +2686,8 @@ def falar(cmd: ComandoFalar):
                 != list(destino_pedido.get("classes") or [])
             )
             estado.destino_ativo = dict(destino_pedido)
-            estado.destino_ativo_ts = time.time()
+            estado.destino_ativo_ts = agora_pedido
+            estado.orientacao_ativa_ts = agora_pedido
             estado.guia_destino = descrever_destino(
                 estado.destino_ativo,
                 getattr(estado, "ultimos_obstaculos", []) or [],
@@ -2156,13 +2698,18 @@ def falar(cmd: ComandoFalar):
                     f"{destino_pedido.get('rotulo')}",
                     "voz",
                 )
+    elif pedido_orientacao_caminho:
+        estado.orientacao_ativa_ts = agora_pedido
+        log("Orientação de caminho ativada", "voz")
 
     descricao_vlm = None
     if (
-        estado.camera_ativa
+        not fora_do_eixo
+        and estado.camera_ativa
         and _pergunta_visual(cmd.texto)
         and not quer_leitura
         and not pedido_destino_ativo
+        and not pedido_orientacao_caminho
         and (qualidade is None or qualidade.ok)
     ):
         descricao_vlm = _consultar_vlm(cmd.texto, qualidade)
@@ -2182,6 +2729,11 @@ def falar(cmd: ComandoFalar):
             {"ok": False, "erro": "Nemotron indisponível. Veja os logs do back-end e do contêiner."},
             status_code=502,
         )
+    estado.ultima_fala_guia_ts = time.time()
+    if _orientacao_ativa():
+        estado.ultima_orientacao_proativa = _assinatura_orientacao_atual()
+        estado.proatividade_candidata = ""
+        estado.proatividade_candidata_desde = 0.0
     log(f"Nemotron falou: {cmd.texto[:60]}", "voz")
     return JSONResponse({"ok": True, "mensagem": "Texto enviado ao Nemotron"})
 
@@ -2213,6 +2765,7 @@ def ler_texto():
 @app.post("/apresentacao")
 def apresentacao(req: ApresentacaoReq):
     """Pede ao guia a apresentação inicial (fala sob demanda)."""
+    _interromper_proatividade_em_andamento()
     tinha_agente = estado.agente is not None
     agente = _preparar_agente_fala()
     if not agente:
@@ -2232,13 +2785,18 @@ def apresentacao(req: ApresentacaoReq):
         "Diga que você é o Matt, o guia de voz dos óculos assistivos, e que pode ajudar "
         "com orientação, descrição do ambiente e perguntas do dia a dia."
     )
-    ok = agente.falar(_montar_texto_com_contexto(texto), voice_id=req.voice_id)
+    with estado.fala_lock:
+        ok = agente.falar(
+            _montar_texto_com_contexto(texto, formato_resposta=False),
+            voice_id=req.voice_id,
+        )
     if not ok:
         log("Falha ao disparar apresentação do guia", "erro")
         return JSONResponse(
             {"ok": False, "erro": "Nemotron indisponível. Veja os logs do back-end e do contêiner."},
             status_code=502,
         )
+    estado.ultima_fala_guia_ts = time.time()
     log("Apresentação do guia disparada", "voz")
     return JSONResponse({"ok": True, "mensagem": "Apresentação enviada ao Nemotron"})
 
@@ -2281,6 +2839,7 @@ def configurar_camera(cfg: ConfigCamera):
     estado.frame_atual = None
     estado.ultimos_obstaculos = []
     estado.guia_destino = None
+    _resetar_proatividade()
     estado.depth_status = {}
     estado.motion_status = {}
     estado.depth_visual = None
@@ -2289,6 +2848,11 @@ def configurar_camera(cfg: ConfigCamera):
     t = threading.Thread(target=_loop_captura, args=(cfg,), daemon=True)
     estado.captura_thread = t
     t.start()
+    if not estado.vlm_prewarm_iniciado:
+        estado.vlm_prewarm_iniciado = True
+        threading.Thread(
+            target=estado.vlm.aquecer, daemon=True, name="vlm-prewarm"
+        ).start()
     if ocr_ativo():
         threading.Thread(
             target=estado.ocr.aquecer, daemon=True, name="ocr-prewarm"
@@ -2319,6 +2883,7 @@ def rotacao_camera(req: RotacaoCamera):
     estado.camera_rotacao = rotacao
     if rotacao != anterior:
         estado.guia_destino = None
+        _resetar_proatividade()
         log(f"Rotação da câmera ajustada para {rotacao}°", "cam")
     return JSONResponse({"ok": True, "camera_rotacao": rotacao})
 
@@ -2333,6 +2898,7 @@ def parar_camera():
     estado.frame_limpo_ts = 0.0
     estado.ultimos_obstaculos = []
     estado.guia_destino = None
+    _resetar_proatividade()
     estado.frame_atual = None
     estado.tempos_ms = {}
     estado.depth_status = {}
@@ -2352,6 +2918,114 @@ def logs():
 
 
 
+async def _processar_pcm_mic(
+    websocket: WebSocket, pcm: bytes, sessao_denoise=None
+) -> None:
+    """Aplica denoise/VAD/ASR local ao PCM de um commit do microfone.
+
+    Mantida separada para que o chamador controle ``mic_em_transcricao`` em
+    try/finally: enquanto a transcrição roda, o guia não inicia fala proativa.
+    ``sessao_denoise`` é a sessão opcional de RNNoise em streaming alimentada
+    durante a fala; se ausente ou se falhar, cai no processamento em lote.
+    """
+    denoise_info = None
+    if denoise_ativo():
+        resultado_dn = None
+        if sessao_denoise is not None:
+            try:
+                resultado_dn = await asyncio.to_thread(
+                    sessao_denoise.finalizar
+                )
+            except Exception as exc:
+                log(
+                    "Foco na voz em streaming falhou; usando processamento "
+                    f"em lote: {exc}",
+                    "erro",
+                )
+                resultado_dn = None
+        if resultado_dn is None:
+            resultado_dn = await asyncio.to_thread(
+                estado.denoiser.processar, pcm, 16000
+            )
+        pcm = resultado_dn.audio
+        denoise_info = {
+            "aplicado": resultado_dn.aplicado,
+            "disponivel": resultado_dn.disponivel,
+            "backend": resultado_dn.backend,
+            "ganho_db": resultado_dn.ganho_db,
+            "erro": resultado_dn.erro,
+        }
+        if resultado_dn.aplicado:
+            log(
+                "Foco na voz: "
+                f"backend={resultado_dn.backend}, "
+                f"ganho={resultado_dn.ganho_db:+.1f} dB",
+                "voz",
+            )
+    vad_info = None
+    if vad_ativo():
+        try:
+            resultado_vad = await asyncio.to_thread(
+                estado.vad.avaliar, pcm
+            )
+            vad_info = resultado_vad.to_dict()
+            if (
+                resultado_vad.metodo == "silero"
+                and not resultado_vad.fala
+                and resultado_vad.probabilidade < 0.10
+            ):
+                log(
+                    "VAD descartou áudio sem fala "
+                    f"(prob={resultado_vad.probabilidade:.2f}, "
+                    f"rms={resultado_vad.rms:.4f})",
+                    "voz",
+                )
+                await websocket.send_json(
+                    {
+                        "type": "transcript",
+                        "text": "",
+                        "final": True,
+                        "vad": vad_info,
+                        "denoise": denoise_info,
+                    }
+                )
+                return
+        except Exception as exc:
+            log(f"Falha no VAD local: {exc}", "erro")
+    t0 = time.perf_counter()
+    try:
+        texto = await asyncio.to_thread(estado.asr.transcrever, pcm)
+    except Exception as exc:
+        log(f"Falha no reconhecimento local de voz: {exc}", "erro")
+        await websocket.send_json(
+            {"type": "error",
+             "error": f"Falha no reconhecimento local de voz: {exc}"}
+        )
+        await websocket.send_json(
+            {"type": "transcript", "text": "", "final": True}
+        )
+        return
+    dt = time.perf_counter() - t0
+    if texto:
+        estado.ultima_fala_usuario_ts = time.time()
+        log(
+            f"ASR local ({dt:.1f}s, {len(pcm) / 32000:.1f}s de áudio): "
+            f"{texto[:120]}",
+            "voz",
+        )
+    await websocket.send_json(
+        {
+            "type": "transcript",
+            "text": texto,
+            "final": True,
+            "duracao_s": round(len(pcm) / 32000, 2),
+            "tempo_s": round(dt, 2),
+            "vad": vad_info,
+            "denoise": denoise_info,
+        }
+    )
+
+
 @app.websocket("/ws/mic")
 async def microfone_ws(websocket: WebSocket):
     """Microfone do navegador -> transcrição local (faster-whisper, pt-BR).
@@ -2369,6 +3043,8 @@ async def microfone_ws(websocket: WebSocket):
     """
     await websocket.accept()
     buffer = bytearray()
+    sessao_denoise = None
+    stream_dn_indisponivel = False
     if not estado.asr.pronto:
         threading.Thread(
             target=estado.asr.aquecer, daemon=True, name="asr-prewarm"
@@ -2393,104 +3069,74 @@ async def microfone_ws(websocket: WebSocket):
             t = data.get("type")
             if t == "audio":
                 try:
-                    buffer.extend(base64.b64decode(data.get("audio", "")))
+                    chunk = base64.b64decode(data.get("audio", ""))
                 except Exception:
                     continue
+                buffer.extend(chunk)
+                estado.ultimo_audio_mic_ts = time.time()
+                if denoise_ativo() and not stream_dn_indisponivel:
+                    if sessao_denoise is None:
+                        abrir = getattr(estado.denoiser, "abrir_stream", None)
+                        if callable(abrir):
+                            try:
+                                sessao_denoise = await asyncio.to_thread(
+                                    abrir, 16000
+                                )
+                            except Exception as exc:
+                                log(
+                                    "Não foi possível abrir o foco na voz em "
+                                    f"streaming: {exc}",
+                                    "voz",
+                                )
+                                sessao_denoise = None
+                        if sessao_denoise is None:
+                            stream_dn_indisponivel = True
+                    if sessao_denoise is not None:
+                        try:
+                            await asyncio.to_thread(
+                                sessao_denoise.alimentar, chunk
+                            )
+                        except Exception as exc:
+                            log(
+                                "Falha ao alimentar o foco na voz em "
+                                f"streaming: {exc}",
+                                "erro",
+                            )
+                            sessao_denoise = None
+                            stream_dn_indisponivel = True
                 # Limita a ~20 s: descarta o início mais antigo se estourar.
                 limite = 20 * 16000 * 2
                 if len(buffer) > limite:
                     del buffer[: len(buffer) - 15 * 16000 * 2]
             elif t in ("commit", "audio_end"):
                 if not buffer:
+                    sessao_denoise = None
+                    stream_dn_indisponivel = False
                     await websocket.send_json(
                         {"type": "transcript", "text": "", "final": True}
                     )
                     continue
                 pcm = bytes(buffer)
                 buffer.clear()
-                denoise_info = None
-                if denoise_ativo():
-                    resultado_dn = await asyncio.to_thread(
-                        estado.denoiser.processar, pcm, 16000
-                    )
-                    pcm = resultado_dn.audio
-                    denoise_info = {
-                        "aplicado": resultado_dn.aplicado,
-                        "disponivel": resultado_dn.disponivel,
-                        "backend": resultado_dn.backend,
-                        "ganho_db": resultado_dn.ganho_db,
-                        "erro": resultado_dn.erro,
-                    }
-                    if resultado_dn.aplicado:
-                        log(
-                            "Foco na voz: "
-                            f"backend={resultado_dn.backend}, "
-                            f"ganho={resultado_dn.ganho_db:+.1f} dB",
-                            "voz",
-                        )
-                vad_info = None
-                if vad_ativo():
-                    try:
-                        resultado_vad = await asyncio.to_thread(
-                            estado.vad.avaliar, pcm
-                        )
-                        vad_info = resultado_vad.to_dict()
-                        if (
-                            resultado_vad.metodo == "silero"
-                            and not resultado_vad.fala
-                            and resultado_vad.probabilidade < 0.10
-                        ):
-                            log(
-                                "VAD descartou áudio sem fala "
-                                f"(prob={resultado_vad.probabilidade:.2f}, "
-                                f"rms={resultado_vad.rms:.4f})",
-                                "voz",
-                            )
-                            await websocket.send_json(
-                                {
-                                    "type": "transcript",
-                                    "text": "",
-                                    "final": True,
-                                    "vad": vad_info,
-                                    "denoise": denoise_info,
-                                }
-                            )
-                            continue
-                    except Exception as exc:
-                        log(f"Falha no VAD local: {exc}", "erro")
-                t0 = time.perf_counter()
-                try:
-                    texto = await asyncio.to_thread(estado.asr.transcrever, pcm)
-                except Exception as exc:
-                    log(f"Falha no reconhecimento local de voz: {exc}", "erro")
-                    await websocket.send_json(
-                        {"type": "error",
-                         "error": f"Falha no reconhecimento local de voz: {exc}"}
-                    )
-                    await websocket.send_json(
-                        {"type": "transcript", "text": "", "final": True}
-                    )
-                    continue
-                dt = time.perf_counter() - t0
-                if texto:
-                    log(
-                        f"ASR local ({dt:.1f}s, {len(pcm) / 32000:.1f}s de áudio): "
-                        f"{texto[:120]}",
-                        "voz",
-                    )
-                await websocket.send_json(
-                    {
-                        "type": "transcript",
-                        "text": texto,
-                        "final": True,
-                        "duracao_s": round(len(pcm) / 32000, 2),
-                        "tempo_s": round(dt, 2),
-                        "vad": vad_info,
-                        "denoise": denoise_info,
-                    }
+                sessao_commit = sessao_denoise
+                sessao_denoise = None
+                stream_dn_indisponivel = False
+                estado.mic_em_transcricao = (
+                    int(getattr(estado, "mic_em_transcricao", 0) or 0) + 1
                 )
+                try:
+                    await _processar_pcm_mic(
+                        websocket, pcm, sessao_denoise=sessao_commit
+                    )
+                finally:
+                    estado.mic_em_transcricao = max(
+                        0,
+                        int(getattr(estado, "mic_em_transcricao", 0) or 0) - 1,
+                    )
             elif t in ("cancel", "reset"):
                 buffer.clear()
+                sessao_denoise = None
+                stream_dn_indisponivel = False
             elif t == "status":
                 await websocket.send_json({"type": "status", "status": _status_asr()})
     except WebSocketDisconnect:
@@ -2535,6 +3181,7 @@ async def voz_ws(websocket: WebSocket):
                 if agente:
                     agente.enviar_audio(data.get("audio", ""))
             elif t == "interrupt":
+                estado.ultima_fala_guia_ts = time.time()
                 if agente:
                     agente.interromper()
             elif t == "audio_end":
@@ -2578,8 +3225,9 @@ def _evento_nemotron(msg: dict) -> None:
     elif t == "response.created":
         estado.voz_falando = True
         broadcast_evento({"type": "response_created"})
-    elif t == "response.done":
+    elif t in ("response.done", "response.cancelled"):
         estado.voz_falando = False
+        estado.ultima_fala_guia_ts = time.time()
         broadcast_evento({"type": "response_done"})
     elif t == "error":
         estado.voz_falando = False

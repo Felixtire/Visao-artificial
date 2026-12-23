@@ -179,3 +179,74 @@ def test_ws_mic_aplica_foco_na_voz_antes_do_asr(back_end, monkeypatch):
     assert msg["denoise"]["aplicado"] is True
     assert msg["denoise"]["backend"] == "rnnoise"
     assert msg["denoise"]["ganho_db"] == -2.5
+
+
+def test_ws_mic_usa_denoise_em_streaming_quando_disponivel(
+    back_end, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from oculos_assistivos.agregados import ResultadoDenoise
+
+    estado = back_end.estado
+    chamadas: dict = {"chunks": []}
+    pcm1 = b"\x01\x00" * 800
+    pcm2 = b"\x02\x00" * 800
+    pcm_limpo = b"\x09\x00" * 1600
+
+    class _FakeSessao:
+        def alimentar(self, chunk):
+            chamadas["chunks"].append(chunk)
+
+        def finalizar(self):
+            chamadas["finalizou"] = True
+            return ResultadoDenoise(
+                audio=pcm_limpo,
+                aplicado=True,
+                disponivel=True,
+                backend="rnnoise",
+                ganho_db=1.5,
+            )
+
+    class _FakeDenoiser:
+        def abrir_stream(self, sample_rate=16000):
+            chamadas["stream_sr"] = sample_rate
+            return _FakeSessao()
+
+        def processar(self, pcm, sample_rate=16000):
+            raise AssertionError("não deve processar em lote quando há stream")
+
+    class _FakeAsr:
+        pronto = True
+        erro = None
+        carregando = False
+
+        def transcrever(self, pcm):
+            chamadas["pcm_asr"] = pcm
+            return "olá em streaming"
+
+    monkeypatch.setattr(estado, "denoiser", _FakeDenoiser())
+    monkeypatch.setattr(estado, "asr", _FakeAsr())
+    monkeypatch.setattr(back_end, "denoise_ativo", lambda: True)
+    monkeypatch.setattr(back_end, "vad_ativo", lambda: False)
+
+    client = TestClient(back_end.app)
+    with client.websocket_connect("/ws/mic") as ws:
+        assert ws.receive_json()["type"] == "status"
+        ws.send_json({
+            "type": "audio", "audio": base64.b64encode(pcm1).decode("ascii"),
+        })
+        ws.send_json({
+            "type": "audio", "audio": base64.b64encode(pcm2).decode("ascii"),
+        })
+        ws.send_json({"type": "commit"})
+        msg = ws.receive_json()
+
+    assert msg["type"] == "transcript" and msg["text"] == "olá em streaming"
+    assert chamadas["stream_sr"] == 16000
+    assert chamadas["chunks"] == [pcm1, pcm2]
+    assert chamadas["finalizou"] is True
+    assert chamadas["pcm_asr"] == pcm_limpo
+    assert msg["denoise"]["aplicado"] is True
+    assert msg["denoise"]["backend"] == "rnnoise"
+    assert msg["denoise"]["ganho_db"] == 1.5

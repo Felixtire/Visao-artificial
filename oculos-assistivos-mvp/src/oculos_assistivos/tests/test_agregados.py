@@ -280,6 +280,49 @@ def test_denoise_silencio_nao_e_amplificado():
     assert res.ganho_db == 0.0
 
 
+def test_denoise_stream_rnnoise_equivale_ao_lote_e_mantem_tamanho():
+    pytest.importorskip("pyrnnoise")
+    pcm, _mistura, _ativo = _audio_fala_com_ruido()
+    sup = SupressorRuido(backend="rnnoise")
+    sessao_unica = sup.abrir_stream(16000)
+    assert sessao_unica is not None
+    sessao_unica.alimentar(pcm)
+    res_unico = sessao_unica.finalizar()
+    assert res_unico.aplicado is True
+    assert res_unico.backend == "rnnoise"
+    assert res_unico.erro is None
+    assert len(res_unico.audio) == len(pcm)
+    res_lote = sup.processar(pcm, 16000)
+    assert res_lote.aplicado is True
+    assert res_lote.audio == res_unico.audio
+    assert res_lote.ganho_db == pytest.approx(res_unico.ganho_db)
+
+    sessao_chunks = sup.abrir_stream(16000)
+    assert sessao_chunks is not None
+    pos = 0
+    tamanhos = [640, 1024, 1022, 2048, 1554]
+    i = 0
+    while pos < len(pcm):
+        n_amostras = tamanhos[i % len(tamanhos)]
+        i += 1
+        bloco = pcm[pos : pos + n_amostras * 2]
+        pos += len(bloco)
+        sessao_chunks.alimentar(bloco)
+    res_chunks = sessao_chunks.finalizar()
+    assert res_chunks.aplicado is True
+    assert res_chunks.audio == res_unico.audio
+    assert res_chunks.ganho_db == pytest.approx(res_unico.ganho_db)
+
+    sessao_silencio = sup.abrir_stream(16000)
+    assert sessao_silencio is not None
+    silencio = b"\x00\x00" * 1600
+    sessao_silencio.alimentar(silencio)
+    res_silencio = sessao_silencio.finalizar()
+    assert res_silencio.aplicado is False
+    assert res_silencio.audio == silencio
+    assert res_silencio.ganho_db == 0.0
+
+
 # ---------------------------------------------------------------- suavização
 def _det(x1, y1, x2, y2, classe="chair", conf=0.8, fid=0):
     return Detection(

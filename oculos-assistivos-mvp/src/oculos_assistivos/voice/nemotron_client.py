@@ -438,7 +438,10 @@ class NemotronRealtimeClient:
                 texto = self._extrair_erro(msg)
                 futura.set_exception(NemotronError(texto, codigo=codigo))
                 self._pending_response = None
-        elif t == "response.done":
+        elif t in ("response.done", "response.cancelled"):
+            # O gateway normalmente envia response.done mesmo após
+            # response.cancel; tratar também response.cancelled evita manter
+            # send_user_text esperando até o timeout se o evento vier isolado.
             self._welcome_done = True
             if self._welcome_evt is not None:
                 self._welcome_evt.set()

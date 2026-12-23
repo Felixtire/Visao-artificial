@@ -9,8 +9,10 @@ Voice Agent — o agente de voz continua sendo o mesmo.
 Configuração por variáveis de ambiente (opcionais):
     OCULOS_OLLAMA_URL      padrão http://127.0.0.1:11434
     OCULOS_VLM_MODEL       padrão lfm3-vl:2b
-    OCULOS_VLM_TIMEOUT_S   padrão 30
-    OCULOS_VLM_MAX_TOKENS  padrão 96
+    OCULOS_VLM_TIMEOUT_S   padrão 15
+    OCULOS_VLM_MAX_TOKENS  padrão 64
+    OCULOS_VLM_NUM_CTX     padrão 4096 (mesmo valor no aquecimento e nas
+                           perguntas, para o Ollama não recarregar o modelo)
     OCULOS_VLM_NUM_GPU     padrão 0 (CPU; o caminho CUDA do Ollama para
                            codificação de imagem está lento neste ambiente)
     OCULOS_VLM_KEEP_ALIVE  padrão 5m (libera a RAM do modelo após inatividade)
@@ -73,8 +75,9 @@ class VLMVisual:
     ) -> None:
         self.model = model or os.environ.get("OCULOS_VLM_MODEL", VLM_MODEL_PADRAO)
         self.base_url = (base_url or os.environ.get("OCULOS_OLLAMA_URL", OLLAMA_URL_PADRAO)).rstrip("/")
-        self.timeout_s = timeout_s or float(os.environ.get("OCULOS_VLM_TIMEOUT_S", "30"))
-        self.max_tokens = int(os.environ.get("OCULOS_VLM_MAX_TOKENS", "96"))
+        self.timeout_s = timeout_s or float(os.environ.get("OCULOS_VLM_TIMEOUT_S", "15"))
+        self.max_tokens = int(os.environ.get("OCULOS_VLM_MAX_TOKENS", "64"))
+        self.num_ctx = int(os.environ.get("OCULOS_VLM_NUM_CTX", "4096"))
         self.num_gpu = int(os.environ.get("OCULOS_VLM_NUM_GPU", "0"))
         self.keep_alive = os.environ.get("OCULOS_VLM_KEEP_ALIVE", "5m")
         self._lock = threading.Lock()
@@ -127,7 +130,7 @@ class VLMVisual:
             "options": {
                 "temperature": 0,
                 "num_predict": 1,
-                "num_ctx": 2048,
+                "num_ctx": self.num_ctx,
                 "num_gpu": self.num_gpu,
             },
         }
@@ -168,7 +171,7 @@ class VLMVisual:
             "options": {
                 "temperature": 0.0,
                 "num_predict": self.max_tokens,
-                "num_ctx": 4096,
+                "num_ctx": self.num_ctx,
                 "num_gpu": self.num_gpu,
             },
         }

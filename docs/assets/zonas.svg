@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 368" width="960" height="368" role="img" aria-labelledby="zonasTitle zonasDesc">
+  <title id="zonasTitle">Leitura por zonas</title>
+  <desc id="zonasDesc">Ilustração da câmera dividida em esquerda, centro e direita. Um obstáculo próximo aparece no centro, enquanto a indicação sugere a direita como direção com mais espaço aparente. Ao lado, o aviso para sempre confirmar com bengala ou cão-guia.</desc>
+  <defs>
+    <linearGradient id="zBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07070B"/>
+      <stop offset="0.6" stop-color="#0C0C13"/>
+      <stop offset="1" stop-color="#111019"/>
+    </linearGradient>
+    <radialGradient id="zGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#D4AF37" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#D4AF37" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="doorGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFD487" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#E3A450" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#E3A450" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="zSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12111B"/>
+      <stop offset="1" stop-color="#08080D"/>
+    </linearGradient>
+    <linearGradient id="zScan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFE9B0" stop-opacity="0"/>
+      <stop offset="0.25" stop-color="#FFE9B0" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#FFF3CF" stop-opacity="0.85"/>
+      <stop offset="0.75" stop-color="#FFE9B0" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFE9B0" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="zoneSceneClip">
+      <rect x="32" y="88" width="588" height="248" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <g font-family="'Segoe UI', 'Inter', Arial, sans-serif">
+    <!-- card background -->
+    <rect width="960" height="368" rx="22" fill="url(#zBg)"/>
+    <circle cx="840" cy="60" r="220" fill="url(#zGlow)"/>
+    <rect x="0.75" y="0.75" width="958.5" height="366.5" rx="22" fill="none" stroke="#2B2535" stroke-width="1.5"/>
+
+    <!-- heading -->
+    <text x="32" y="42" fill="#F7F1E3" font-size="23" font-weight="700">Leitura por zonas</text>
+    <text x="32" y="66" fill="#B7AE9C" font-size="12.2">A câmera indica onde há mais espaço aparente e destaca obstáculos próximos.</text>
+    <rect x="754" y="27" width="174" height="28" rx="14" fill="#13121A" stroke="#5C4A25"/>
+    <circle cx="771" cy="41" r="2.8" fill="#F5D77A"/>
+    <text x="780" y="45" fill="#E6D7AF" font-size="9.4" font-weight="700" letter-spacing="1.1">DISTÂNCIA APROXIMADA</text>
+
+    <!-- camera scene -->
+    <g clip-path="url(#zoneSceneClip)">
+      <g transform="translate(32,88)">
+        <!-- base -->
+        <rect width="588" height="248" fill="url(#zSky)"/>
+        <polygon points="0,0 588,0 370,72 218,72" fill="#0C0C13"/>
+        <polygon points="0,0 218,72 218,172 0,248" fill="#14131C"/>
+        <polygon points="588,0 370,72 370,172 588,248" fill="#111019"/>
+        <polygon points="0,248 218,172 370,172 588,248" fill="#1B171C"/>
+        <rect x="218" y="72" width="152" height="100" fill="#13111A"/>
+
+        <!-- corridor lines -->
+        <path d="M0 0 L218 72 M588 0 L370 72 M0 248 L218 172 M588 248 L370 172 M218 72 V172 M370 72 V172" fill="none" stroke="#3A3146" stroke-width="1.2"/>
+        <path d="M0 238 L218 167 M588 238 L370 167" fill="none" stroke="#4B3C27" stroke-width="1.3"/>
+
+        <!-- floor grid -->
+        <path d="M218 172 L70 248 M244 172 L152 248 M270 172 L232 248 M294 172 L294 248 M318 172 L356 248 M344 172 L436 248 M370 172 L518 248" fill="none" stroke="#3A2E20" stroke-width="1"/>
+        <path d="M188 191 H410 M146 214 H452 M86 240 H516" fill="none" stroke="#33291E" stroke-width="1"/>
+
+        <!-- door light and door -->
+        <ellipse cx="294" cy="148" rx="108" ry="96" fill="url(#doorGlow)"/>
+        <rect x="266" y="86" width="56" height="86" fill="#181315" stroke="#5A4626" stroke-width="1.6"/>
+        <rect x="273" y="94" width="42" height="78" fill="#251C17" stroke="#876937" stroke-width="1.5"/>
+        <rect x="279" y="104" width="30" height="56" fill="none" stroke="#44331E" stroke-width="1"/>
+        <circle cx="309" cy="138" r="2.2" fill="#E5BE68"/>
+        <path d="M273 171.5 H315" stroke="#E7BC61" stroke-width="1.5"/>
+
+        <!-- left chair -->
+        <rect x="84" y="154" width="48" height="42" rx="5" fill="#1F1B26" stroke="#6A5830" stroke-width="1.5"/>
+        <path d="M93 166 H123 M93 177 H123 M93 188 H123" stroke="#4F4027" stroke-width="1.2"/>
+        <rect x="72" y="194" width="66" height="14" rx="4" fill="#27212D" stroke="#7A6437" stroke-width="1.5"/>
+        <rect x="78" y="208" width="6" height="27" fill="#18151E" stroke="#493B25" stroke-width="1"/>
+        <rect x="126" y="208" width="6" height="27" fill="#18151E" stroke="#493B25" stroke-width="1"/>
+
+        <!-- right box -->
+        <polygon points="452,186 466,172 512,172 498,186" fill="#3A2C1F" stroke="#806436" stroke-width="1.5"/>
+        <polygon points="498,186 512,172 512,216 498,230" fill="#241C15" stroke="#6D562E" stroke-width="1.5"/>
+        <polygon points="452,186 498,186 498,230 452,230" fill="#2E2319" stroke="#806436" stroke-width="1.5"/>
+        <path d="M475 186 V230" stroke="#8F6F37" stroke-width="1.4"/>
+
+        <!-- center obstacle -->
+        <ellipse cx="294" cy="227" rx="48" ry="9" fill="#050508"/>
+        <polygon points="260,162 274,147 328,147 314,162" fill="#553D26" stroke="#FFA68A" stroke-width="1.8"/>
+        <polygon points="314,162 328,147 328,208 314,224" fill="#33261A" stroke="#FFA68A" stroke-width="1.8"/>
+        <polygon points="260,162 314,162 314,224 260,224" fill="#46321F" stroke="#FFA68A" stroke-width="1.8"/>
+        <path d="M287 162 V224 M263 169 H311" stroke="#B3864A" stroke-width="1.3"/>
+
+        <!-- zone tint and separators -->
+        <rect x="196" y="0" width="196" height="248" fill="#FF7A59" opacity="0.07"/>
+        <path d="M196 30 V244 M392 30 V244" stroke="#D4AF37" stroke-opacity="0.42" stroke-width="1.3" stroke-dasharray="5 7"/>
+
+        <!-- scan line -->
+        <rect x="0" y="32" width="588" height="2" fill="url(#zScan)">
+          <animateTransform attributeName="transform" type="translate" values="0 0; 0 196; 0 0" dur="5.2s" repeatCount="indefinite"/>
+        </rect>
+
+        <!-- zone pills -->
+        <rect x="64" y="10" width="68" height="18" rx="9" fill="#0C0C12" stroke="#5C4A25"/>
+        <text x="98" y="23" text-anchor="middle" fill="#D9BE7A" font-size="9.5" font-weight="700" letter-spacing="0.8">ESQUERDA</text>
+        <rect x="260" y="10" width="68" height="18" rx="9" fill="#321A16" stroke="#FF7A59"/>
+        <circle cx="273" cy="19" r="2.3" fill="#FFA68A">
+          <animate attributeName="opacity" values="0.35;1;0.35" dur="1.4s" repeatCount="indefinite"/>
+        </circle>
+        <text x="301" y="23" text-anchor="middle" fill="#FFC2AD" font-size="9.5" font-weight="700" letter-spacing="0.8">CENTRO</text>
+        <rect x="452" y="10" width="68" height="18" rx="9" fill="#0C0C12" stroke="#5C4A25"/>
+        <text x="486" y="23" text-anchor="middle" fill="#D9BE7A" font-size="9.5" font-weight="700" letter-spacing="0.8">DIREITA</text>
+
+        <!-- detection boxes -->
+        <g fill="none" stroke="#F5D77A" stroke-width="1.6">
+          <rect x="67" y="150" width="78" height="88"/>
+          <path d="M67 160 V150 H77 M135 150 H145 V160 M145 228 V238 H135 M77 238 H67 V228" stroke-width="2.8"/>
+        </g>
+        <rect x="58" y="126" width="96" height="18" rx="4" fill="#09090E" stroke="#C9A94D"/>
+        <text x="65" y="138.5" fill="#F5D77A" font-size="9.2" font-weight="700" font-family="Consolas, 'Courier New', monospace">cadeira · 2,3 m</text>
+
+        <g fill="none" stroke="#F5D77A" stroke-width="1.6">
+          <rect x="444" y="168" width="74" height="66"/>
+          <path d="M444 178 V168 H454 M508 168 H518 V178 M518 224 V234 H508 M454 234 H444 V224" stroke-width="2.8"/>
+        </g>
+        <rect x="438" y="145" width="84" height="18" rx="4" fill="#09090E" stroke="#C9A94D"/>
+        <text x="445" y="157.5" fill="#F5D77A" font-size="9.2" font-weight="700" font-family="Consolas, 'Courier New', monospace">caixa · 2,6 m</text>
+
+        <g fill="none" stroke="#FFA68A" stroke-width="1.8">
+          <rect x="246" y="140" width="96" height="90">
+            <animate attributeName="opacity" values="0.68;1;0.68" dur="1.6s" repeatCount="indefinite"/>
+          </rect>
+          <path d="M246 151 V140 H257 M331 140 H342 V151 M342 219 V230 H331 M257 230 H246 V219" stroke-width="3.2"/>
+        </g>
+        <rect x="232" y="116" width="124" height="19" rx="4" fill="#1E1211" stroke="#FF7A59"/>
+        <text x="240" y="129.2" fill="#FFC2AD" font-size="9.4" font-weight="700" font-family="Consolas, 'Courier New', monospace">obstáculo · 1,2 m</text>
+
+        <!-- near alert chip -->
+        <g>
+          <rect x="488" y="38" width="86" height="22" rx="11" fill="#321A16" stroke="#FF7A59"/>
+          <circle cx="502" cy="49" r="3" fill="#FFA68A">
+            <animate attributeName="opacity" values="0.35;1;0.35" dur="1.2s" repeatCount="indefinite"/>
+          </circle>
+          <text x="511" y="52.6" fill="#FFC2AD" font-size="9.4" font-weight="700" letter-spacing="0.6">ATENÇÃO</text>
+        </g>
+
+        <text x="578" y="238" text-anchor="end" fill="#7B7469" font-size="8.2" opacity="0.85">cena ilustrativa</text>
+      </g>
+    </g>
+
+    <!-- scene frame -->
+    <rect x="32" y="88" width="588" height="248" rx="14" fill="none" stroke="#2E2838" stroke-width="1.3"/>
+
+    <!-- right column: direction card -->
+    <rect x="640" y="88" width="288" height="110" rx="14" fill="#11111A" stroke="#2D2738"/>
+    <rect x="640" y="108" width="3" height="70" rx="1.5" fill="#D4AF37"/>
+    <text x="662" y="114" fill="#D9B657" font-size="9.8" font-weight="700" letter-spacing="1.8">DIREÇÃO SUGERIDA</text>
+    <text x="660" y="151" fill="#F5D77A" font-size="26" font-weight="700">→ Direita</text>
+    <text x="662" y="177" fill="#B3A996" font-size="12">maior espaço aparente na cena</text>
+
+    <!-- right column: safety card -->
+    <rect x="640" y="212" width="288" height="124" rx="14" fill="#121018" stroke="#3D322D"/>
+    <text x="662" y="238" fill="#EFB99D" font-size="9.8" font-weight="700" letter-spacing="1.8">SEMPRE CONFIRME</text>
+    <text x="662" y="262" fill="#C9BFAE" font-size="12.3">A orientação é uma pista aproximada.</text>
+    <text x="662" y="282" fill="#C9BFAE" font-size="12.3">Não substitui bengala, cão-guia</text>
+    <text x="662" y="302" fill="#C9BFAE" font-size="12.3">ou orientação profissional.</text>
+    <circle cx="654" cy="258" r="2.2" fill="#F5D77A"/>
+  </g>
+</svg>

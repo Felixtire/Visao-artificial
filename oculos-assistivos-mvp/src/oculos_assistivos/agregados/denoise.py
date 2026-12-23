@@ -3,7 +3,9 @@
 A cadeia processa o áudio do microfone antes do VAD e do faster-whisper:
 
 1. filtro passa-faixa da voz (80 Hz a ~7,6 kHz), removendo rumble, vento,
-   zumbido de rede e chiado de alta frequência;
+   zumbido de rede e chiado de alta frequência, para os backends espectrais
+   (o RNNoise é uma rede treinada para fala e processa o sinal direto, sem
+   esse pré-filtro, preservando melhor as consoantes);
 2. redução espectral com escolha automática de backend:
    DeepFilterNet (`df`, se instalado) -> RNNoise (`pyrnnoise`) ->
    noisereduce -> queda espectral interna (SciPy);
@@ -113,7 +115,14 @@ def _processar_rnnoise(amostras: np.ndarray, sample_rate: int) -> np.ndarray:
     """RNNoise (rede treinada para fala) via pyrnnoise; devolve float32."""
     from pyrnnoise import RNNoise  # type: ignore
 
-    pcm16 = (np.clip(amostras, -1.0, 1.0) * 32767.0).astype(np.int16)
+    # Arredonda (em vez de truncar) ao voltar para int16: o truncamento
+    # introduzia um viés negativo que fazia o RNNoise cortar o início de
+    # palavras curtas ("Qual a cor..." virava "Olha a cor...").
+    pcm16 = np.clip(
+        np.rint(np.asarray(amostras, dtype=np.float32) * 32768.0),
+        -32768,
+        32767,
+    ).astype(np.int16)
     rede = RNNoise(sample_rate=int(sample_rate))
     partes: list[np.ndarray] = []
     for _prob, quadro in rede.denoise_chunk(pcm16.reshape(1, -1), partial=True):
@@ -208,6 +217,95 @@ def _realcar_voz(amostras: np.ndarray, sample_rate: int) -> tuple[np.ndarray, fl
     return y, round(float(20.0 * np.log10(max(ganho, 1e-6))), 2)
 
 
+class StreamDenoiseRnnoise:
+    """Sessão de RNNoise em streaming para o microfone do guia.
+
+    Recebe os chunks PCM16 conforme chegam e já processa os anteriores,
+    mantendo só o último chunk pendente. No commit (``finalizar``) o último
+    chunk fecha o frame do RNNoise com ``partial=True``, reproduzindo o
+    processamento em lote sem pagar todo o custo de RNNoise depois do silêncio.
+    """
+
+    def __init__(self, sample_rate: int = 16000) -> None:
+        from pyrnnoise import RNNoise  # type: ignore
+
+        self.sample_rate = int(sample_rate)
+        self.backend = "rnnoise"
+        self._rede = RNNoise(sample_rate=self.sample_rate)
+        self._pendente: np.ndarray | None = None
+        self._partes: list[np.ndarray] = []
+        self._total_amostras = 0
+        self._soma_quadrados = 0.0
+        self._original = bytearray()
+        self._finalizado = False
+        self._lock = threading.Lock()
+
+    def alimentar(self, pcm: bytes) -> None:
+        if self._finalizado or not pcm:
+            return
+        with self._lock:
+            if len(pcm) % 2:
+                pcm = pcm[:-1]
+            if not pcm:
+                return
+            self._original.extend(pcm)
+            amostras = _pcm16_para_float32(pcm)
+            self._total_amostras += amostras.size
+            self._soma_quadrados += float(np.dot(amostras, amostras))
+            bloco = np.frombuffer(pcm, dtype="<i2").astype(np.int16)
+            if self._pendente is not None:
+                self._processar(self._pendente, partial=False)
+            self._pendente = bloco
+
+    def _processar(self, bloco: np.ndarray, *, partial: bool) -> None:
+        if bloco.size == 0:
+            return
+        for _prob, quadro in self._rede.denoise_chunk(
+            bloco.reshape(1, -1), partial=partial
+        ):
+            arr = np.asarray(quadro).reshape(-1)
+            if arr.size:
+                self._partes.append(arr.astype(np.int16, copy=False))
+
+    def finalizar(self) -> ResultadoDenoise:
+        with self._lock:
+            if self._finalizado:
+                raise RuntimeError("Sessão de denoise já finalizada")
+            self._finalizado = True
+            try:
+                original = bytes(self._original)
+                rms2 = self._soma_quadrados / max(1, self._total_amostras)
+                if self._total_amostras <= 0 or rms2 < 1e-10:
+                    return ResultadoDenoise(
+                        audio=original,
+                        aplicado=False,
+                        disponivel=True,
+                        backend="rnnoise",
+                    )
+                if self._pendente is not None:
+                    self._processar(self._pendente, partial=True)
+                    self._pendente = None
+                if not self._partes:
+                    raise RuntimeError("RNNoise não devolveu áudio")
+                saida = (
+                    np.concatenate(self._partes).astype(np.float32) / 32768.0
+                )
+                saida = _ajustar_tamanho(saida, self._total_amostras)
+                saida, ganho_db = _realcar_voz(saida, self.sample_rate)
+                saida = _ajustar_tamanho(saida, self._total_amostras)
+                return ResultadoDenoise(
+                    audio=_float32_para_pcm16(saida),
+                    aplicado=True,
+                    disponivel=True,
+                    erro=None,
+                    backend="rnnoise",
+                    ganho_db=ganho_db,
+                )
+            finally:
+                self._partes = []
+                self._pendente = None
+
+
 class SupressorRuido:
     """Supressão de ruído + foco na voz, com backend automático e fallback."""
 
@@ -246,6 +344,17 @@ class SupressorRuido:
     @property
     def erro(self) -> str | None:
         return self._erro
+
+    def abrir_stream(self, sample_rate: int = 16000) -> StreamDenoiseRnnoise | None:
+        """Abre sessão de RNNoise em streaming (None se o backend não suporta)."""
+        if not self.disponivel or self.backend != "rnnoise":
+            return None
+        try:
+            return StreamDenoiseRnnoise(sample_rate=sample_rate)
+        except Exception as exc:
+            self._falhas.add("rnnoise")
+            self._erro = f"rnnoise stream: {type(exc).__name__}: {exc}"
+            return None
 
     def _carregar_deepfilternet(self) -> None:
         if self._df_model is not None:
@@ -321,11 +430,17 @@ class SupressorRuido:
                 backend=self.backend,
             )
 
-        filtrado = _filtrar_voz(amostras, sample_rate)
+        filtrado: np.ndarray | None = None
         erros: list[str] = []
         for nome in self._candidatos():
             try:
-                limpo = self._aplicar_backend(nome, filtrado, sample_rate)
+                if nome == "rnnoise":
+                    entrada = amostras
+                else:
+                    if filtrado is None:
+                        filtrado = _filtrar_voz(amostras, sample_rate)
+                    entrada = filtrado
+                limpo = self._aplicar_backend(nome, entrada, sample_rate)
                 limpo = _ajustar_tamanho(limpo, tamanho)
                 saida, ganho_db = _realcar_voz(limpo, sample_rate)
                 saida = _ajustar_tamanho(saida, tamanho)

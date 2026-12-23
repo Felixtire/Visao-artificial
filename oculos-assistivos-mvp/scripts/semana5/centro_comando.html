@@ -3,801 +3,168 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#090806">
 <title>Centro de Comando — Óculos Assistivos</title>
-<style>
-  :root {
-    --bg: #110a0a;
-    --panel: #1c1313;
-    --panel-solid: #1b1212;
-    --line: #4a302d;
-    --line-strong: #7a4a42;
-    --text: #f1e3d7;
-    --muted: #b08e84;
-    --red: #a8423a;
-    --red-hot: #c25a4a;
-    --ember: #b87343;
-    --amber: #c79a5b;
-    --ok: #c27b50;
-    --crimson: #6e2624;
-    --ghost: #7b5a54;
-    --radius: 6px;
-    --shadow: 0 18px 42px -28px rgba(0, 0, 0, 0.9);
-    --font-display: "Bahnschrift", "DIN Alternate", "Segoe UI", Tahoma, sans-serif;
-    --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
-    --font-body: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, Tahoma, sans-serif;
-  }
-
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { min-height: 100%; }
-  html { scrollbar-color: #6e3f39 #140d0d; }
-  body {
-    font-family: var(--font-body);
-    background: linear-gradient(180deg, #181010 0%, #110a0a 58%, #0c0707 100%);
-    color: var(--text);
-    line-height: 1.55;
-    overflow-x: hidden;
-    -webkit-font-smoothing: antialiased;
-  }
-
-  /* CRT discreto: scanlines + vinheta, sem brilho */
-  body::before {
-    content: ""; position: fixed; inset: 0; z-index: 900; pointer-events: none;
-    background:
-      repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.26) 0, rgba(0, 0, 0, 0.26) 1px, transparent 1px, transparent 3px),
-      radial-gradient(ellipse at 50% 45%, transparent 60%, rgba(0, 0, 0, 0.45) 100%);
-    opacity: 0.34;
-  }
-  ::selection { background: #7a302c; color: #f7ece2; }
-  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
-
-  /* Fundo retrô-futurista fosco: sol listrado + grade em perspectiva */
-  .bg-blobs {
-    position: fixed; inset: 0; z-index: -2; overflow: hidden;
-    background: linear-gradient(180deg, #181010 0%, #110a0a 58%, #0c0707 100%);
-  }
-  .bg-blobs::before {
-    content: ""; position: absolute; right: 3%; top: 5%;
-    width: min(44vw, 470px); aspect-ratio: 1; border-radius: 50%;
-    background: linear-gradient(180deg, #8c4a3e 0%, #7a3430 45%, #5c2224 100%);
-    opacity: 0.42;
-    -webkit-mask-image: repeating-linear-gradient(180deg, #000 0 62%, transparent 62% 66%, #000 66% 73%, transparent 73% 76%, #000 76% 81%, transparent 81% 83%, #000 83% 100%);
-    mask-image: repeating-linear-gradient(180deg, #000 0 62%, transparent 62% 66%, #000 66% 73%, transparent 73% 76%, #000 76% 81%, transparent 81% 83%, #000 83% 100%);
-  }
-  .bg-blobs::after {
-    content: ""; position: absolute; left: -25%; right: -25%; bottom: -6%; height: 58%;
-    background-image:
-      linear-gradient(rgba(160, 84, 74, 0.30) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(160, 84, 74, 0.24) 1px, transparent 1px);
-    background-size: 100% 46px, 60px 100%;
-    transform: perspective(340px) rotateX(63deg);
-    transform-origin: 50% 100%;
-    -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.9), transparent 92%);
-    mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.9), transparent 92%);
-    opacity: 0.45;
-    pointer-events: none;
-  }
-  .blob { display: none; }
-
-  /* Layout principal */
-  .app {
-    display: grid;
-    grid-template-columns: 264px minmax(0, 1fr);
-    gap: 22px;
-    max-width: 1440px;
-    margin: 0 auto;
-    padding: 22px;
-    align-items: start;
-  }
-  .glass {
-    position: relative;
-    background:
-      linear-gradient(180deg, rgba(241, 227, 215, 0.035), transparent 120px),
-      var(--panel);
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
-  }
-  /* Cantos HUD */
-  .glass::before {
-    content: ""; position: absolute; inset: -1px; pointer-events: none; border-radius: inherit;
-    background:
-      linear-gradient(var(--red), var(--red)) left top / 16px 2px no-repeat,
-      linear-gradient(var(--red), var(--red)) left top / 2px 16px no-repeat,
-      linear-gradient(var(--red), var(--red)) right bottom / 16px 2px no-repeat,
-      linear-gradient(var(--red), var(--red)) right bottom / 2px 16px no-repeat;
-    opacity: 0.82;
-  }
-
-  /* Sidebar */
-  .sidebar {
-    position: sticky;
-    top: 22px;
-    padding: 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 18px;
-  }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand-logo {
-    width: 44px; height: 44px; flex: 0 0 44px;
-    border-radius: 4px;
-    display: grid; place-items: center;
-    background: var(--red);
-    border: 1px solid var(--red-hot);
-    color: #f7ece1;
-  }
-  .brand h1 {
-    font-family: var(--font-display);
-    font-size: 1rem; font-weight: 700;
-    letter-spacing: 0.1em; text-transform: uppercase;
-    color: #f3e6da;
-  }
-  .brand span {
-    display: block; margin-top: 2px;
-    font-family: var(--font-mono);
-    font-size: 0.54rem; letter-spacing: 0.1em; text-transform: uppercase;
-    white-space: nowrap;
-    color: var(--ember);
-  }
-  .brand span::after { content: " // 2086"; color: var(--red-hot); }
-
-  .nav { display: flex; flex-direction: column; gap: 6px; }
-  .tab-btn {
-    display: flex; align-items: center; gap: 10px;
-    width: 100%;
-    padding: 11px 12px 11px 9px;
-    background: transparent;
-    border: 1px solid transparent;
-    border-left: 3px solid transparent;
-    border-radius: 4px;
-    color: var(--muted);
-    font-family: var(--font-display);
-    font-size: 0.8rem;
-    font-weight: 600;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    cursor: pointer;
-    text-align: left;
-    transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
-  }
-  .tab-btn svg { width: 18px; height: 18px; flex: 0 0 18px; color: var(--red-hot); }
-  .tab-btn:hover { background: #2a1b1b; color: var(--text); border-color: var(--line); }
-  .tab-btn.active {
-    color: #f5e9de;
-    background: #33201f;
-    border-color: var(--line);
-    border-left-color: var(--red);
-  }
-
-  .side-status {
-    padding: 14px;
-    border-radius: 4px;
-    background: #160e0e;
-    border: 1px solid var(--line);
-    display: flex; flex-direction: column; gap: 12px;
-  }
-  .side-status h3 {
-    font-family: var(--font-mono);
-    font-size: 0.62rem; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.18em; color: var(--ember); margin-bottom: 2px;
-  }
-  .status-row { display: flex; align-items: center; gap: 10px; }
-  .status-row small { display: block; font-family: var(--font-mono); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.08em; color: #9c7a72; line-height: 1.2; }
-  .status-row strong { display: block; font-size: 0.84rem; font-weight: 600; color: var(--text); line-height: 1.3; }
-  .status-row > div { min-width: 0; }
-  .side-foot { font-family: var(--font-mono); font-size: 0.64rem; letter-spacing: 0.12em; text-transform: uppercase; color: #8e6d66; padding-top: 4px; }
-  .side-foot::before { content: "◆ "; color: var(--red-hot); }
-
-  .dot {
-    width: 10px; height: 10px; flex: 0 0 10px;
-    border-radius: 2px;
-    background: #4a2c2a;
-    opacity: 0.6;
-    transition: background 0.25s ease, opacity 0.25s ease;
-  }
-  .dot.on { background: var(--ok); opacity: 1; }
-  .dot.off { background: #6e3a37; opacity: 1; }
-  .dot.speaking { background: var(--amber); animation: blink 1s infinite; }
-  @keyframes blink { 50% { opacity: 0.35; } }
-
-  /* Conteúdo principal */
-  .main { min-width: 0; }
-  .topbar {
-    display: flex; align-items: flex-end; justify-content: space-between; gap: 16px;
-    margin-bottom: 18px; padding: 2px 4px 14px;
-    border-bottom: 1px dashed var(--line);
-  }
-  .eyebrow {
-    font-family: var(--font-mono);
-    font-size: 0.66rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ember);
-  }
-  .eyebrow::before { content: "// "; color: var(--red-hot); }
-  .topbar h2 {
-    font-family: var(--font-display);
-    font-size: clamp(1.45rem, 2.4vw, 2rem);
-    font-weight: 700;
-    letter-spacing: 0.07em; text-transform: uppercase;
-    color: #f3e6da; line-height: 1.15;
-  }
-  .topbar h2::before { content: "▍ "; color: var(--red); }
-  .top-chips { display: flex; gap: 8px; flex-wrap: wrap; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 7px;
-    font-family: var(--font-mono);
-    font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: #d9b9ad;
-    padding: 7px 11px; border-radius: 3px;
-    background: #2a1b1a;
-    border: 1px solid var(--line);
-    white-space: nowrap;
-  }
-  .chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--red-hot); display: inline-block; }
-
-  .tab-content { display: none; }
-  .tab-content.active { display: block; animation: fadeUp 0.3s ease; }
-  @keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
-
-  .card { padding: 20px; margin-bottom: 18px; }
-  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
-  .card h3 {
-    font-family: var(--font-display);
-    font-size: 0.95rem; font-weight: 700;
-    letter-spacing: 0.08em; text-transform: uppercase;
-    color: #f1e3d7;
-  }
-  .pill {
-    display: inline-flex; align-items: center; gap: 8px;
-    font-family: var(--font-mono);
-    font-size: 0.64rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
-    color: var(--muted);
-    padding: 6px 11px; border-radius: 3px;
-    background: #2a1b1a;
-    border: 1px solid var(--line);
-  }
-  .pill.live { color: #d8b078; border-color: #7c5a34; background: #2f2318; }
-  .pill.speaking { color: #e0c18a; border-color: #8a6a3c; background: #322518; }
-  .pill.listening { color: #d6a094; border-color: #7a4a42; background: #2e1c1b; }
-
-  .hero-grid { display: grid; grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.25fr); gap: 18px; align-items: stretch; margin-bottom: 18px; }
-  .hero-grid .card { margin-bottom: 0; display: flex; flex-direction: column; }
-
-  /* Orbe de voz (mate, sem brilho) */
-  .orb-card { align-items: stretch; }
-  .orb-wrap { display: flex; justify-content: center; padding: 8px 0 2px; }
-  .orb { position: relative; width: 196px; height: 196px; display: grid; place-items: center; }
-  .orb-core {
-    width: 112px; height: 112px; border-radius: 50%;
-    display: grid; place-items: center;
-    background: radial-gradient(circle at 32% 28%, #c98570, #8f3a33 42%, #59211f 72%, #2a1112 100%);
-    border: 1px solid #7a4038;
-    transition: background 0.4s ease, filter 0.4s ease;
-    position: relative; z-index: 2;
-    overflow: hidden;
-  }
-  .orb-core::after {
-    content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
-    background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.24) 0, rgba(0, 0, 0, 0.24) 1px, transparent 1px, transparent 4px);
-    opacity: 0.4;
-  }
-  .orb-ring {
-    position: absolute; inset: 18px; border-radius: 50%;
-    border: 1px solid #5e3833;
-    opacity: 0; pointer-events: none;
-  }
-  .orb.idle .orb-core { filter: saturate(0.72) brightness(0.74); }
-  .orb.idle .orb-ring { display: none; }
-
-  .orb.listening .orb-core {
-    background: radial-gradient(circle at 32% 28%, #d6a27e, #a45c38 48%, #5d2b1f 100%);
-    border-color: #8a5438;
-  }
-  .orb.listening .orb-ring { border-color: #8a5438; animation: ringPulse 2.4s ease-out infinite; }
-  .orb.listening .orb-ring.r2 { animation-delay: 0.8s; }
-  .orb.listening .orb-ring.r3 { animation-delay: 1.6s; }
-
-  .orb.thinking .orb-core {
-    background: radial-gradient(circle at 32% 28%, #c98b7a, #8c3030 50%, #3b1618 100%);
-    border-color: #7a3a36;
-    animation: breathe 1.6s ease-in-out infinite;
-  }
-  .orb.thinking .orb-ring { border-color: #7a4a42; border-style: dashed; animation: spin 5s linear infinite; opacity: 1; }
-  .orb.thinking .orb-ring.r2 { inset: 6px; animation-duration: 8s; animation-direction: reverse; opacity: 0.6; }
-  .orb.thinking .orb-ring.r3 { display: none; }
-
-  .orb.speaking .orb-core {
-    background: radial-gradient(circle at 32% 28%, #d8a77f, #a8423a 45%, #7d3a2a 75%, #42191a 100%);
-    border-color: #a05e4a;
-    animation: speakPulse 0.85s ease-in-out infinite alternate;
-  }
-  .orb.speaking .orb-ring { border-color: #8a5340; animation: ringPulse 1.3s ease-out infinite; }
-  .orb.speaking .orb-ring.r2 { animation-delay: 0.35s; }
-  .orb.speaking .orb-ring.r3 { animation-delay: 0.7s; }
-
-  @keyframes ringPulse { 0% { transform: scale(0.72); opacity: 0.65; } 100% { transform: scale(1.32); opacity: 0; } }
-  @keyframes breathe { 50% { transform: scale(1.06); } }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes speakPulse { from { transform: scale(0.97); } to { transform: scale(1.05); } }
-
-  .eq { display: flex; align-items: flex-end; gap: 4px; height: 36px; position: relative; z-index: 2; }
-  .eq span { display: block; width: 5px; height: 30%; border-radius: 1px; background: #f1e3d7; transition: height 0.2s ease; }
-  .eq span:nth-child(1) { height: 42%; }
-  .eq span:nth-child(2) { height: 72%; }
-  .eq span:nth-child(3) { height: 100%; }
-  .eq span:nth-child(4) { height: 64%; }
-  .eq span:nth-child(5) { height: 38%; }
-  .orb.idle .eq span { height: 16%; opacity: 0.55; }
-  .orb.listening .eq span { animation: eqBounce 1.4s ease-in-out infinite alternate; }
-  .orb.listening .eq span:nth-child(2) { animation-delay: -0.3s; }
-  .orb.listening .eq span:nth-child(3) { animation-delay: -0.6s; }
-  .orb.listening .eq span:nth-child(4) { animation-delay: -0.2s; }
-  .orb.listening .eq span:nth-child(5) { animation-delay: -0.5s; }
-  .orb.speaking .eq span { animation: eqBounce 0.55s ease-in-out infinite alternate; }
-  .orb.speaking .eq span:nth-child(2) { animation-delay: -0.15s; }
-  .orb.speaking .eq span:nth-child(3) { animation-delay: -0.3s; }
-  .orb.speaking .eq span:nth-child(4) { animation-delay: -0.1s; }
-  .orb.speaking .eq span:nth-child(5) { animation-delay: -0.25s; }
-  @keyframes eqBounce { from { transform: scaleY(0.45); } to { transform: scaleY(1.05); } }
-
-  /* Microfone */
-  .mic-row {
-    display: flex; align-items: center; gap: 14px;
-    padding: 12px; margin: 12px 0 14px;
-    border-radius: 4px;
-    background: #160e0e;
-    border: 1px solid var(--line);
-    border-left: 2px solid var(--red);
-  }
-  .mic-btn {
-    width: 56px; height: 56px; flex: 0 0 56px;
-    border-radius: 50%;
-    border: 1px solid var(--line-strong);
-    background: #2c1b1a;
-    color: #e6cdbf;
-    display: grid; place-items: center;
-    cursor: pointer;
-    transition: background 0.25s ease, border-color 0.25s ease;
-  }
-  .mic-btn svg { width: 24px; height: 24px; }
-  .mic-btn:hover { background: #3a2421; border-color: #9a5e52; }
-  .mic-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .mic-btn.recording {
-    background: var(--red);
-    border-color: #c27a66;
-    color: #f6e8dc;
-  }
-  .mic-info { min-width: 0; }
-  .mic-title { display: flex; align-items: center; gap: 7px; font-size: 0.86rem; color: #f1e3d7; }
-  .mic-info p { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
-  .mic-status { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: #4a2c2a; flex: 0 0 8px; }
-  .mic-status.active { background: var(--red-hot); }
-
-  /* Botões */
-  button { font-family: inherit; }
-  .btn-group { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
-  .btn-primary, button.secondary, button.ghost, button.danger {
-    border-radius: 3px;
-    padding: 11px 16px;
-    font-family: var(--font-display);
-    font-size: 0.78rem;
-    font-weight: 700;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    cursor: pointer;
-    border: 1px solid transparent;
-    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
-    transition: background 0.2s ease, border-color 0.2s ease, opacity 0.2s ease;
-  }
-  .btn-primary {
-    background: var(--red);
-    color: #f7e9de;
-    border-color: var(--red-hot);
-  }
-  .btn-primary:hover { background: #b94c42; }
-  .btn-primary:disabled { background: #3a2927; color: #7d645d; border-color: transparent; cursor: not-allowed; }
-  button.secondary { background: #2a1a19; color: #e6cfc3; border-color: var(--line-strong); }
-  button.secondary:hover { background: #35211f; border-color: #8a5750; }
-  button.secondary:disabled { opacity: 0.42; cursor: not-allowed; }
-  button.ghost { background: transparent; color: #cbae9f; border-color: var(--line); }
-  button.ghost:hover { background: #241717; border-color: var(--line-strong); }
-  button.ghost:disabled { opacity: 0.42; cursor: not-allowed; }
-  button.danger { background: #3a1b1b; color: #e7b7ac; border-color: #8a433b; }
-  button.danger:hover { background: #4a2020; }
-  button.danger:disabled { opacity: 0.42; cursor: not-allowed; }
-  button.small { padding: 8px 12px; font-size: 0.7rem; }
-
-  /* Chat */
-  .chat-card { min-height: 100%; }
-  .conversa {
-    flex: 1;
-    min-height: 230px;
-    max-height: 380px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 6px 6px 6px 2px;
-    margin-bottom: 12px;
-    scrollbar-width: thin;
-    scrollbar-color: #6e3f39 transparent;
-  }
-  .conversa::-webkit-scrollbar, .log::-webkit-scrollbar { width: 8px; }
-  .conversa::-webkit-scrollbar-thumb, .log::-webkit-scrollbar-thumb { background: #6e3f39; border-radius: 2px; }
-  .chat-empty { margin: auto; text-align: center; color: #8e6d66; font-family: var(--font-mono); font-size: 0.78rem; padding: 18px; }
-  .msg {
-    max-width: 88%;
-    padding: 10px 14px;
-    border-radius: 4px;
-    font-size: 0.88rem;
-    line-height: 1.5;
-    white-space: pre-wrap;
-    word-break: break-word;
-    animation: msgIn 0.22s ease;
-  }
-  @keyframes msgIn { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
-  .msg.user {
-    align-self: flex-end;
-    background: #33201e;
-    border: 1px solid #6e3d36;
-    border-bottom-right-radius: 1px;
-    color: #f2e2d6;
-  }
-  .msg.assistant {
-    align-self: flex-start;
-    background: #201616;
-    border: 1px solid #3e2a28;
-    border-left: 2px solid var(--red);
-    border-bottom-left-radius: 1px;
-    color: #f0e2d7;
-  }
-  .msg .quem {
-    display: block;
-    font-family: var(--font-mono);
-    font-size: 0.6rem;
-    font-weight: 700;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--muted);
-    margin-bottom: 3px;
-  }
-  .msg .quem::before { content: "▸ "; opacity: 0.85; }
-  .msg.assistant .quem { color: #c58e7a; }
-  .msg.user .quem { color: var(--amber); }
-
-  .chat-input-row { display: flex; gap: 10px; }
-  input[type="text"] {
-    flex: 1; min-width: 0;
-    background: #150d0d;
-    color: var(--text);
-    border: 1px solid var(--line);
-    border-radius: 3px;
-    padding: 11px 14px;
-    font-size: 0.88rem;
-    font-family: inherit;
-    outline: none;
-    transition: border-color 0.2s ease, background 0.2s ease;
-  }
-  input[type="text"]::placeholder { color: #8a665f; }
-  input[type="text"]:focus { border-color: #9c5a4c; background: #1a1010; }
-  input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
-  .camera-fonte { flex: 1 1 280px; max-width: 420px; padding: 8px 12px; font-size: 0.8rem; }
-
-  .chips-row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 2px; }
-  .suggestion {
-    background: #241818;
-    border: 1px solid var(--line);
-    color: #d9b9ad;
-    border-radius: 3px;
-    padding: 6px 11px;
-    font-size: 0.74rem;
-    cursor: pointer;
-    transition: background 0.2s ease, border-color 0.2s ease;
-  }
-  .suggestion:hover { background: #32201e; border-color: #7a4a42; }
-
-  .audio-info { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
-  .hint { font-size: 0.78rem; color: var(--muted); }
-  .audio-info .hint { margin: 1px 0; }
-
-  /* Cartões de contexto / controles */
-  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 12px 0 14px; }
-  .info-tile {
-    padding: 13px 14px;
-    border-radius: 4px;
-    background: #1a1111;
-    border: 1px solid var(--line);
-    border-top: 2px solid var(--red);
-  }
-  .info-tile strong { display: block; font-family: var(--font-display); font-size: 0.78rem; letter-spacing: 0.05em; text-transform: uppercase; color: #eed9cc; margin-bottom: 4px; }
-  .info-tile span { font-size: 0.77rem; color: var(--muted); line-height: 1.45; }
-
-  .select-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-  .select-group label { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ember); }
-  select {
-    background: #150d0d;
-    color: var(--text);
-    border: 1px solid var(--line);
-    padding: 9px 12px;
-    border-radius: 3px;
-    font-size: 0.84rem;
-    font-family: inherit;
-    outline: none;
-  }
-  select:focus { border-color: #9c5a4c; }
-  select:disabled { opacity: 0.45; }
-
-  /* Câmera */
-  .cam-container {
-    position: relative;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    max-height: 68vh;
-    background: #0a0606;
-    border: 1px solid #5b3632;
-    border-radius: 4px;
-    overflow: hidden;
-    display: flex; align-items: center; justify-content: center;
-    margin: 6px 0 14px;
-  }
-  .cam-container img {
-    position: absolute; inset: 0;
-    width: 100%; height: 100%;
-    object-fit: cover;
-    display: none;
-    z-index: 2;
-  }
-  .cam-container::after {
-    content: ""; position: absolute; inset: 0; z-index: 3; pointer-events: none;
-    background:
-      repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0, rgba(0, 0, 0, 0.18) 1px, transparent 1px, transparent 3px),
-      radial-gradient(ellipse at center, transparent 55%, rgba(0, 0, 0, 0.48) 100%);
-  }
-  .cam-placeholder {
-    color: #8e6d66;
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    letter-spacing: 0.06em;
-    text-align: center;
-    padding: 30px;
-    z-index: 1;
-  }
-
-  /* Mini-mapa de profundidade (Etapa 2) */
-  .depth-panel { display: none; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 12px; }
-  .depth-panel.ativo { display: flex; }
-  .depth-mini {
-    width: 240px; max-width: 46%;
-    border-radius: 4px;
-    border: 1px solid var(--line-strong);
-    background: #0a0606;
-    display: block;
-  }
-  .depth-badge {
-    display: inline-block;
-    font-family: var(--font-mono);
-    font-size: 0.68rem;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: #d8b078;
-    padding: 5px 9px;
-    border: 1px solid #7c5a34;
-    border-radius: 3px;
-    background: #2f2318;
-  }
-
-  /* Alertas e logs */
-  .alert-list {
-    display: flex; flex-direction: column; gap: 8px;
-    max-height: 60vh; overflow-y: auto;
-    padding: 2px;
-  }
-  .alert-card {
-    display: flex; gap: 12px; align-items: flex-start;
-    padding: 11px 14px;
-    border-radius: 3px;
-    background: #2a1918;
-    border: 1px solid #583531;
-    border-left: 3px solid var(--red);
-    animation: msgIn 0.2s ease;
-  }
-  .alert-time {
-    font-size: 0.7rem; color: #c58e7a; font-family: var(--font-mono);
-    white-space: nowrap; padding-top: 2px;
-  }
-  .alert-text { font-size: 0.85rem; color: #eed6c8; }
-  .alert-list .entry {
-    padding: 10px 14px; border-radius: 3px;
-    background: #2a1918;
-    border: 1px solid #583531;
-    border-left: 3px solid var(--red);
-    font-size: 0.85rem; color: #eed6c8;
-  }
-  .empty-state { color: #8e6d66; font-family: var(--font-mono); font-size: 0.78rem; padding: 18px 4px; text-align: center; }
-
-  .log {
-    background: #120b0b;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 12px 14px;
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    max-height: 60vh;
-    overflow-y: auto;
-    color: #d9c0b3;
-    display: flex; flex-direction: column; gap: 3px;
-    scrollbar-color: #6e3f39 transparent;
-  }
-  .log .entry {
-    padding: 4px 8px;
-    border-left: 3px solid #6e3f39;
-    border-radius: 2px;
-    background: #1d1414;
-    word-break: break-word;
-  }
-  .log .entry-time { color: #8e6d66; margin-right: 8px; }
-  .log.entry { margin: 0; }
-  .log .entry.alert { border-left-color: #c04a40; color: #e7b7ac; }
-  .log .entry.voice { border-left-color: var(--amber); color: #e2c69d; }
-  .log .entry.cam { border-left-color: var(--ember); color: #e3c4a8; }
-  .log .entry.ok { border-left-color: var(--ok); color: #e0be9f; }
-
-  /* Toasts */
-  .toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 10px; z-index: 1000; max-width: min(360px, calc(100vw - 40px)); }
-  .toast {
-    padding: 12px 16px;
-    border-radius: 4px;
-    background: #1e1414;
-    border: 1px solid var(--line-strong);
-    border-left: 3px solid var(--red);
-    color: #efe0d4;
-    font-family: var(--font-mono);
-    font-size: 0.76rem;
-    box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.9);
-    animation: toastIn 0.25s ease;
-  }
-  .toast.ok { border-color: #7a5636; border-left-color: var(--ok); color: #e0be9f; }
-  .toast.err { border-color: #7c3a34; border-left-color: #c04a40; color: #e7b7ac; }
-  .toast.info { border-color: #755436; border-left-color: var(--ember); color: #e3c4a8; }
-  .toast.sair { opacity: 0; transform: translateY(8px); transition: opacity 0.3s ease, transform 0.3s ease; }
-  @keyframes toastIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
-
-  /* Responsivo */
-  @media (max-width: 1040px) {
-    .app { grid-template-columns: 1fr; }
-    .sidebar { position: static; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
-    .nav { flex-direction: row; flex-wrap: wrap; }
-    .tab-btn { width: auto; }
-    .side-status { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; gap: 10px 22px; align-items: center; }
-    .side-status h3 { flex: 1 1 100%; margin: 0; }
-    .side-foot { display: none; }
-    .hero-grid { grid-template-columns: 1fr; }
-    .grid-3 { grid-template-columns: 1fr; }
-  }
-  @media (max-width: 640px) {
-    .app { padding: 12px; gap: 14px; }
-    .sidebar, .card { padding: 16px; }
-    .topbar { flex-direction: column; align-items: flex-start; }
-    .orb { width: 170px; height: 170px; }
-    .orb-core { width: 100px; height: 100px; }
-    .chat-input-row { flex-direction: column; }
-    .btn-group .btn-primary, .btn-group button { flex: 1 1 auto; text-align: center; }
-    .bg-blobs::before { opacity: 0.26; right: -18%; }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-    }
-  }
-</style>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='%23e2ac3f'/%3E%3Ccircle cx='50' cy='50' r='19' fill='%23090806'/%3E%3C/svg%3E">
+<!-- Tailwind compilado (tema preto & dourado). Funciona offline e via file://. -->
+<link rel="stylesheet" href="centro_comando.css">
 </head>
 <body>
-<div class="bg-blobs"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+<div class="bg-scene" aria-hidden="true">
+  <div class="bg-grid"></div>
+  <div class="sunburst"></div>
+  <div class="aurora a1"></div>
+  <div class="aurora a2"></div>
+  <div class="aurora a3"></div>
+  <div class="bg-particles" id="bg-particles"></div>
+</div>
 
-<div class="app">
-  <!-- SIDEBAR -->
-  <aside class="sidebar glass">
-    <div class="brand">
-      <div class="brand-logo" aria-hidden="true">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+<div class="app relative z-[1] mx-auto grid max-w-[1440px] grid-cols-1 items-start gap-5 p-4 sm:p-5 lg:grid-cols-[276px_minmax(0,1fr)] lg:gap-6 lg:p-6">
+  <!-- SIDEBAR (no mobile: topo primeiro; status depois do conteúdo) -->
+  <aside class="sidebar">
+    <div class="side-top order-1 lg:order-none">
+      <div class="brand flex items-center gap-3">
+        <div class="brand-logo grid h-12 w-12 flex-none place-items-center overflow-hidden rounded-2xl bg-gradient-to-br from-gold-200 via-gold-400 to-gold-700 text-night-950 shadow-glow ring-1 ring-gold-100/40" aria-hidden="true">
+          <span class="brand-sheen"></span>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        </div>
+        <div class="min-w-0">
+          <h1 class="font-display text-[1.04rem] font-bold leading-tight tracking-tight text-ivory">Óculos Assistivos</h1>
+          <span class="mt-1 block font-mono text-[0.6rem] font-semibold uppercase tracking-[0.18em] text-gold-300">Centro de Comando</span>
+        </div>
       </div>
-      <div>
-        <h1>Óculos Assistivos</h1>
-        <span>Centro de Comando</span>
+
+      <nav class="nav relative flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0" aria-label="Navegação principal">
+        <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+        <button class="tab-btn active flex flex-none items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[0.82rem] font-semibold tracking-wide lg:w-full" onclick="abrirAba('comando', this)" data-tab="comando" aria-current="page">
+          <span class="tab-ico" aria-hidden="true"><svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span>
+          <span class="flex-1 whitespace-nowrap">Visão Geral</span>
+          <span class="tab-idx hidden font-mono text-[0.6rem] font-semibold tracking-widest lg:inline" aria-hidden="true">01</span>
+        </button>
+        <button class="tab-btn flex flex-none items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[0.82rem] font-semibold tracking-wide lg:w-full" onclick="abrirAba('camera', this)" data-tab="camera">
+          <span class="tab-ico" aria-hidden="true"><svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></span>
+          <span class="flex-1 whitespace-nowrap">Câmera ao Vivo</span>
+          <span class="tab-idx hidden font-mono text-[0.6rem] font-semibold tracking-widest lg:inline" aria-hidden="true">02</span>
+        </button>
+        <button class="tab-btn flex flex-none items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[0.82rem] font-semibold tracking-wide lg:w-full" onclick="abrirAba('alertas', this)" data-tab="alertas">
+          <span class="tab-ico" aria-hidden="true"><svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+          <span class="flex-1 whitespace-nowrap">Alertas do Guia</span>
+          <span class="tab-idx hidden font-mono text-[0.6rem] font-semibold tracking-widest lg:inline" aria-hidden="true">03</span>
+        </button>
+        <button class="tab-btn flex flex-none items-center gap-3 rounded-2xl px-3 py-2.5 text-left text-[0.82rem] font-semibold tracking-wide lg:w-full" onclick="abrirAba('logs', this)" data-tab="logs">
+          <span class="tab-ico" aria-hidden="true"><svg class="h-[18px] w-[18px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
+          <span class="flex-1 whitespace-nowrap">Logs do Sistema</span>
+          <span class="tab-idx hidden font-mono text-[0.6rem] font-semibold tracking-widest lg:inline" aria-hidden="true">04</span>
+        </button>
+      </nav>
+    </div>
+
+    <div class="side-status order-3 rounded-2xl border border-gold-500/25 bg-gradient-to-b from-night-800/85 to-night-950/70 p-5 lg:order-none lg:p-4">
+      <h3 class="flex items-center gap-2 font-mono text-[0.62rem] font-bold uppercase tracking-[0.18em] text-gold-300">
+        <span class="status-live-dot" aria-hidden="true"></span>
+        Status do sistema
+      </h3>
+      <div class="mt-3 flex flex-col gap-3">
+        <div class="status-row flex items-center gap-3">
+          <div class="dot off" id="dot-nemotron"></div>
+          <div class="min-w-0">
+            <small class="block font-mono text-[0.6rem] uppercase tracking-[0.09em] text-champagne/80">Nemotron</small>
+            <strong id="st-nemotron" class="block text-[0.84rem] font-semibold leading-snug text-champagne/80 transition-colors duration-300">Desconectado</strong>
+          </div>
+        </div>
+        <div class="status-row flex items-center gap-3">
+          <div class="dot off" id="dot-camera"></div>
+          <div class="min-w-0">
+            <small class="block font-mono text-[0.6rem] uppercase tracking-[0.09em] text-champagne/80">Câmera</small>
+            <strong id="st-camera" class="block text-[0.84rem] font-semibold leading-snug text-champagne/80 transition-colors duration-300">Desligada</strong>
+          </div>
+        </div>
+        <div class="status-row flex items-center gap-3">
+          <div class="dot off" id="dot-pessoas"></div>
+          <div class="min-w-0">
+            <small class="block font-mono text-[0.6rem] uppercase tracking-[0.09em] text-champagne/80">Pessoas no ambiente</small>
+            <strong id="st-pessoas" class="block text-[0.84rem] font-semibold leading-snug text-champagne/80 transition-colors duration-300">Câmera desligada</strong>
+          </div>
+        </div>
+        <div class="status-row flex items-center gap-3">
+          <div class="dot off" id="dot-voz"></div>
+          <div class="min-w-0">
+            <small class="block font-mono text-[0.6rem] uppercase tracking-[0.09em] text-champagne/80">Voz do guia</small>
+            <strong id="st-voz" class="block text-[0.84rem] font-semibold leading-snug text-champagne/80 transition-colors duration-300">Silenciosa</strong>
+          </div>
+        </div>
+        <div class="status-row flex items-center gap-3">
+          <div class="dot off" id="dot-depth"></div>
+          <div class="min-w-0">
+            <small class="block font-mono text-[0.6rem] uppercase tracking-[0.09em] text-champagne/80">Profundidade</small>
+            <strong id="st-depth" class="block text-[0.84rem] font-semibold leading-snug text-champagne/80 transition-colors duration-300">Desligada</strong>
+          </div>
+        </div>
       </div>
     </div>
 
-    <nav class="nav" aria-label="Navegação principal">
-      <button class="tab-btn active" onclick="abrirAba('comando', this)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-        <span>Visão Geral</span>
-      </button>
-      <button class="tab-btn" onclick="abrirAba('camera', this)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-        <span>Câmera ao Vivo</span>
-      </button>
-      <button class="tab-btn" onclick="abrirAba('alertas', this)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-        <span>Alertas do Guia</span>
-      </button>
-      <button class="tab-btn" onclick="abrirAba('logs', this)">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-        <span>Logs do Sistema</span>
-      </button>
-    </nav>
-
-    <div class="side-status">
-      <h3>Status do sistema</h3>
-      <div class="status-row">
-        <div class="dot off" id="dot-nemotron"></div>
-        <div><small>Nemotron</small><strong id="st-nemotron" style="color:#a8827a">Desconectado</strong></div>
-      </div>
-      <div class="status-row">
-        <div class="dot off" id="dot-camera"></div>
-        <div><small>Câmera</small><strong id="st-camera" style="color:#a8827a">Desligada</strong></div>
-      </div>
-      <div class="status-row">
-        <div class="dot off" id="dot-pessoas"></div>
-        <div><small>Pessoas no ambiente</small><strong id="st-pessoas" style="color:#a8827a">Câmera desligada</strong></div>
-      </div>
-      <div class="status-row">
-        <div class="dot off" id="dot-voz"></div>
-        <div><small>Voz do guia</small><strong id="st-voz" style="color:#a8827a">Silenciosa</strong></div>
-      </div>
-      <div class="status-row">
-        <div class="dot off" id="dot-depth"></div>
-        <div><small>Profundidade</small><strong id="st-depth" style="color:#a8827a">Desligada</strong></div>
-      </div>
+    <div class="side-foot order-4 flex items-center gap-2.5 border-t border-dashed border-gold-500/25 pt-4 font-mono text-[0.6rem] uppercase text-champagne/80 max-lg:border-0 max-lg:px-1 max-lg:pt-0 lg:order-none">
+      <span class="spark" aria-hidden="true"></span>
+      Nemotron Voice Agent • pt-BR
     </div>
-
-    <div class="side-foot">Nemotron Voice Agent • pt-BR</div>
   </aside>
 
   <!-- CONTEÚDO -->
-  <main class="main">
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">Guia de voz para pessoas cegas ou com baixa visão</p>
-        <h2 id="page-title">Visão Geral</h2>
+  <main class="main order-2 min-w-0 lg:order-none">
+    <header class="topbar reveal mb-5 flex flex-wrap items-end justify-between gap-4 border-b border-gold-500/25 pb-5" style="--d: 0">
+      <div class="min-w-0">
+        <p class="eyebrow flex items-center gap-2 font-mono text-[0.66rem] font-semibold uppercase tracking-[0.15em] text-gold-300">
+          <span class="live-beacon" aria-hidden="true"></span>
+          Guia de voz para pessoas cegas ou com baixa visão
+        </p>
+        <h2 id="page-title" class="mt-2 font-display text-[clamp(1.55rem,2.6vw,2.15rem)] font-bold leading-[1.1] tracking-tight text-ivory">Visão Geral</h2>
       </div>
-      <div class="top-chips">
-        <span class="chip"><i></i>Web Audio PCM 24 kHz</span>
-        <span class="chip"><i></i>YOLOE + DAv2/MiDaS + Nemotron</span>
+      <div class="top-chips flex flex-wrap items-center gap-2">
+        <span class="chip"><i aria-hidden="true"></i>Web Audio PCM 24 kHz</span>
+        <span class="chip"><i aria-hidden="true"></i>YOLOE + DAv2/MiDaS + Nemotron</span>
+        <span class="chip chip-clock"><i aria-hidden="true"></i><span id="relogio">--/-- • --:--</span></span>
       </div>
     </header>
 
     <!-- ABA: VISÃO GERAL -->
     <section id="aba-comando" class="tab-content active">
-      <div class="hero-grid">
+      <div class="hero-grid mb-5 grid items-stretch gap-5 min-[1080px]:grid-cols-[minmax(300px,0.9fr)_minmax(0,1.2fr)]">
         <!-- Orbe e controles de voz -->
-        <div class="card orb-card glass">
-          <div class="card-head">
-            <h3>Guia de voz</h3>
+        <div class="card orb-card glass reveal flex flex-col p-5 sm:p-6" style="--d: 1">
+          <div class="card-head mb-2 flex flex-wrap items-center justify-between gap-3">
+            <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+              <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></span>
+              Guia de voz
+            </h3>
             <span class="pill" id="orb-pill"><span id="orb-state">Desconectado</span></span>
           </div>
 
-          <div class="orb-wrap">
-            <div class="orb idle" id="orb">
+          <div class="orb-wrap relative mx-auto my-1 flex w-full items-center justify-center">
+            <div class="orb-halo" aria-hidden="true"></div>
+            <div class="orb-rays" aria-hidden="true"></div>
+            <div class="orb idle" id="orb" role="img" aria-label="Estado do guia de voz: Desconectado">
               <div class="orb-ring r1"></div>
               <div class="orb-ring r2"></div>
               <div class="orb-ring r3"></div>
               <div class="orb-core">
+                <span class="orb-glint" aria-hidden="true"></span>
                 <div class="eq" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>
               </div>
             </div>
           </div>
 
-          <div class="mic-row">
-            <button id="btn-mic" class="mic-btn" onclick="toggleMicrofone()" title="Ativar/desativar microfone contínuo" aria-label="Ativar ou desativar microfone contínuo">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="16" x2="16" y2="16"/></svg>
+          <div class="mic-row mb-4 mt-2 flex items-center gap-3.5 rounded-2xl border border-gold-500/25 bg-gradient-to-r from-night-800/80 via-night-900/60 to-night-950/30 p-3.5">
+            <button id="btn-mic" class="mic-btn relative grid h-14 w-14 flex-none place-items-center overflow-hidden rounded-full transition-all duration-300" onclick="toggleMicrofone()" title="Ativar/desativar microfone contínuo" aria-label="Ativar ou desativar microfone contínuo">
+              <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="16" x2="16" y2="16"/></svg>
             </button>
-            <div class="mic-info">
-              <div class="mic-title"><span class="mic-status" id="mic-status"></span><strong>Microfone contínuo (foco na voz)</strong></div>
-              <p id="mic-texto">Microfone desligado — clique para ativar (foco na voz e ruído reduzido)</p>
+            <div class="mic-info min-w-0">
+              <div class="mic-title flex flex-wrap items-center gap-2 text-[0.86rem] font-semibold text-ivory"><span class="mic-status" id="mic-status"></span><strong>Microfone contínuo (foco na voz)</strong></div>
+              <p id="mic-texto" class="mt-1 text-[0.77rem] leading-snug text-champagne/80">Microfone desligado — clique para ativar (foco na voz e ruído reduzido)</p>
             </div>
           </div>
 
-          <div class="btn-group">
+          <div class="btn-group mt-1">
             <button id="btn-nemotron" onclick="toggleNemotron()" class="btn-primary">Conectar Nemotron</button>
             <button id="btn-apresentacao" onclick="fazerApresentacao()" class="secondary" disabled>Apresentação do Guia</button>
             <button onclick="interromperFala()" class="ghost">Parar fala</button>
@@ -805,9 +172,12 @@
         </div>
 
         <!-- Conversa -->
-        <div class="card chat-card glass">
-          <div class="card-head">
-            <h3>Conversa com o Guia</h3>
+        <div class="card chat-card glass reveal flex flex-col p-5 sm:p-6" style="--d: 2">
+          <div class="card-head mb-3 flex flex-wrap items-center justify-between gap-3">
+            <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+              <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+              Conversa com o Guia
+            </h3>
             <span class="pill">o guia usa a câmera ao responder</span>
           </div>
 
@@ -815,12 +185,12 @@
             <div class="chat-empty">Nenhuma fala ainda.<br>Conecte o Nemotron para ouvir a saudação do guia.</div>
           </div>
 
-          <div class="chat-input-row">
-            <input type="text" id="txt-falar" placeholder="Digite sua pergunta ao guia...">
-            <button onclick="falarTexto()" class="btn-primary">Enviar</button>
+          <div class="chat-input-row flex flex-col gap-2.5 sm:flex-row">
+            <input type="text" id="txt-falar" class="min-w-0 flex-1" placeholder="Digite sua pergunta ao guia..." autocomplete="off">
+            <button onclick="falarTexto()" class="btn-primary flex-none">Enviar</button>
           </div>
 
-          <div class="chips-row">
+          <div class="chips-row mt-2.5 flex flex-wrap gap-2">
             <button class="suggestion" onclick="enviarTextoParaGuia('O que tem na minha frente?')">O que tem na minha frente?</button>
             <button class="suggestion" onclick="enviarTextoParaGuia('Leia o texto à minha frente.')">Leia o texto</button>
             <button class="suggestion" onclick="enviarTextoParaGuia('Tem algum obstáculo perto de mim?')">Tem obstáculo perto?</button>
@@ -836,95 +206,106 @@
       </div>
 
       <!-- Câmera, voz e segurança -->
-      <div class="card glass">
-        <div class="card-head">
-          <h3>Câmera e contexto do guia</h3>
+      <div class="card glass reveal p-5 sm:p-6" style="--d: 3">
+        <div class="card-head mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+            <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></span>
+            Câmera e contexto do guia
+          </h3>
           <span class="hint">a câmera alimenta o contexto que o guia usa para descrever o ambiente</span>
         </div>
 
-        <div class="grid-3">
-          <div class="info-tile">
-            <strong>Visão do ambiente</strong>
+        <div class="grid gap-3.5 md:grid-cols-3">
+          <div class="info-tile reveal" style="--d: 0">
+            <strong><span class="tile-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></span>Visão do ambiente</strong>
             <span>YOLOE detecta objetos com vocabulário aberto e uma fonte local de profundidade (Depth Anything V2 ou MiDaS, escolhida ao lado) estima distância relativa ou metros aproximados; o guia usa isso para indicar aproximadamente qual lado tem mais espaço, sem prometer que o caminho está desimpedido. Antes de descrever detalhes, o back-end mede a nitidez da imagem (imagem desfocada/escura não é descrita) e, em pedidos de leitura, usa RapidOCR local para ler textos sem adivinhar.</span>
           </div>
-          <div class="info-tile">
-            <strong>Microfone contínuo (foco na voz)</strong>
+          <div class="info-tile reveal" style="--d: 1">
+            <strong><span class="tile-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg></span>Microfone contínuo (foco na voz)</strong>
             <span>Clique uma vez no 🎤 para ficar sempre ouvindo. O navegador pede cancelamento de eco, supressão de ruído e isolamento de voz; o áudio passa por filtro de voz e redução de ruído (RNNoise/noisereduce) antes do VAD e do Whisper local em pt-BR, sem sair do computador. Pausa enquanto o guia fala e volta sozinho depois. Reduz ruído de fundo, mas não separa duas pessoas falando ao mesmo tempo.</span>
           </div>
-          <div class="info-tile">
-            <strong>Alertas com segurança</strong>
+          <div class="info-tile reveal" style="--d: 2">
+            <strong><span class="tile-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></span>Alertas com segurança</strong>
             <span>Os alertas da câmera são apenas registrados. O guia nunca afirma que o trajeto está desimpedido para travessia e recomenda bengala ou cão-guia; distâncias métricas são estimativas aproximadas.</span>
           </div>
         </div>
 
-        <div class="btn-group">
+        <div class="btn-group mt-5">
           <button id="btn-camera" onclick="toggleCamera()" disabled class="secondary">Iniciar Câmera</button>
           <button id="btn-parar-camera" onclick="pararCamera()" disabled class="danger">Parar Câmera</button>
         </div>
 
-        <div class="select-group">
-          <label for="inp-camera-fonte">Fonte da câmera:</label>
-          <input type="text" id="inp-camera-fonte" class="camera-fonte" list="lista-fontes-camera" placeholder="0 = webcam | 1 = celular virtual | http://IP:8080/video" autocomplete="off" spellcheck="false">
-          <datalist id="lista-fontes-camera">
-            <option value="0">Webcam local (índice 0)</option>
-            <option value="1">Celular como webcam virtual (DroidCam/Iriun — índice 1)</option>
-          </datalist>
-          <span class="hint" id="dica-camera-fonte">Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.</span>
+        <div class="mt-4 grid gap-3.5 md:grid-cols-2">
+          <div class="select-group reveal md:col-span-2" style="--d: 0">
+            <label for="inp-camera-fonte">Fonte da câmera:</label>
+            <input type="text" id="inp-camera-fonte" class="camera-fonte" list="lista-fontes-camera" placeholder="0 = webcam | 1 = celular virtual | http://IP:8080/video" autocomplete="off" spellcheck="false">
+            <datalist id="lista-fontes-camera">
+              <option value="0">Webcam local (índice 0)</option>
+              <option value="1">Celular como webcam virtual (DroidCam/Iriun — índice 1)</option>
+            </datalist>
+            <span class="hint" id="dica-camera-fonte">Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.</span>
+          </div>
         </div>
 
-        <div class="select-group">
-          <label for="sel-camera-rotacao">Rotação da câmera:</label>
-          <select id="sel-camera-rotacao">
-            <option value="0">0° (normal)</option>
-            <option value="90">90° (girar para a direita)</option>
-            <option value="180">180° (de cabeça para baixo)</option>
-            <option value="270">270° (girar para a esquerda)</option>
-          </select>
-          <span class="hint" id="dica-camera-rotacao">Se o vídeo do celular aparecer deitado, escolha 90° ou 270° — ajusta na hora, mesmo com a câmera ativa, e corrige vídeo, detecções, profundidade, OCR, VLM e esquerda/direita.</span>
-        </div>
-
-        <div class="select-group">
-          <label for="sel-depth">Profundidade:</label>
-          <select id="sel-depth">
-            <option value="dav2_small">Depth Anything V2 Small (relativo — padrão)</option>
-            <option value="dav2_metric_indoor_small">DAv2 Metric Indoor Small (metros aproximados)</option>
-            <option value="dav2_metric_outdoor_small">DAv2 Metric Outdoor Small (metros aproximados)</option>
-            <option value="midas_small">MiDaS Small (relativo — fallback)</option>
-          </select>
-          <span class="hint" id="dica-depth">Métrico = distâncias em metros aproximadas (estimativa monocular); relativo = zona e ordem de proximidade. Sempre use bengala ou cão-guia.</span>
-        </div>
-
-        <div class="select-group">
-          <label for="sel-voz">Voz do guia:</label>
-          <select id="sel-voz">
-            <option value="Magpie-Multilingual.pt-BR.Female">pt-BR Feminina (Guia)</option>
-            <option value="Magpie-Multilingual.EN-US.Aria">Aria (Inglês, mais natural)</option>
-            <option value="Magpie-Multilingual.pt-BR.Male">pt-BR Masculina</option>
-          </select>
-          <span class="hint" id="dica-voz">A voz é definida pela sessão do Nemotron (fallback local Piper em pt-BR quando o TTS NVIDIA está fora).</span>
+        <div class="mt-3.5 grid gap-3.5 md:grid-cols-3">
+          <div class="select-group reveal" style="--d: 0">
+            <label for="sel-camera-rotacao">Rotação da câmera:</label>
+            <select id="sel-camera-rotacao">
+              <option value="0">0° (normal)</option>
+              <option value="90">90° (girar para a direita)</option>
+              <option value="180">180° (de cabeça para baixo)</option>
+              <option value="270">270° (girar para a esquerda)</option>
+            </select>
+            <span class="hint" id="dica-camera-rotacao">Se o vídeo do celular aparecer deitado, escolha 90° ou 270° — ajusta na hora, mesmo com a câmera ativa, e corrige vídeo, detecções, profundidade, OCR, VLM e esquerda/direita.</span>
+          </div>
+          <div class="select-group reveal" style="--d: 1">
+            <label for="sel-depth">Profundidade:</label>
+            <select id="sel-depth">
+              <option value="dav2_small">Depth Anything V2 Small (relativo — padrão)</option>
+              <option value="dav2_metric_indoor_small">DAv2 Metric Indoor Small (metros aproximados)</option>
+              <option value="dav2_metric_outdoor_small">DAv2 Metric Outdoor Small (metros aproximados)</option>
+              <option value="midas_small">MiDaS Small (relativo — fallback)</option>
+            </select>
+            <span class="hint" id="dica-depth">Métrico = distâncias em metros aproximadas (estimativa monocular); relativo = zona e ordem de proximidade. Sempre use bengala ou cão-guia.</span>
+          </div>
+          <div class="select-group reveal" style="--d: 2">
+            <label for="sel-voz">Voz do guia:</label>
+            <select id="sel-voz">
+              <option value="Magpie-Multilingual.pt-BR.Female">pt-BR Feminina (Guia)</option>
+              <option value="Magpie-Multilingual.EN-US.Aria">Aria (Inglês, mais natural)</option>
+              <option value="Magpie-Multilingual.pt-BR.Male">pt-BR Masculina</option>
+            </select>
+            <span class="hint" id="dica-voz">A voz é definida pela sessão do Nemotron (fallback local Piper em pt-BR quando o TTS NVIDIA está fora).</span>
+          </div>
         </div>
       </div>
     </section>
 
     <!-- ABA: CÂMERA -->
     <section id="aba-camera" class="tab-content">
-      <div class="card glass">
-        <div class="card-head">
-          <h3>Câmera ao vivo</h3>
+      <div class="card glass reveal p-5 sm:p-6" style="--d: 0">
+        <div class="card-head mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+            <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg></span>
+            Câmera ao vivo
+          </h3>
           <span class="pill" id="cam-pill">stream do back-end</span>
         </div>
         <div class="cam-container">
-          <img id="img-camera" src="" alt="Câmera ao vivo">
-          <div class="cam-placeholder">Inicie a câmera na aba Visão Geral para ver o vídeo aqui.</div>
-        </div>
-        <div class="depth-panel" id="depth-panel">
-          <img id="img-depth" class="depth-mini" src="" alt="Mini-mapa de profundidade">
-          <div>
-            <span class="depth-badge" id="depth-badge">Profundidade: aguardando câmera</span>
-            <p class="hint" style="margin-top:8px;">Mini-mapa colorido do back-end (/depth_feed): claro = mais perto, escuro = mais longe. Escala apenas aproximada.</p>
+          <img id="img-camera" alt="Câmera ao vivo">
+          <div class="cam-placeholder">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+            <span>Inicie a câmera na aba Visão Geral para ver o vídeo aqui.</span>
           </div>
         </div>
-        <p class="hint">O stream vem do back-end FastAPI (/video_feed). As caixas são detecções YOLOE; a profundidade vem do modelo escolhido no seletor (Depth Anything V2 ou MiDaS).</p>
+        <div class="depth-panel" id="depth-panel">
+          <img id="img-depth" class="depth-mini" alt="Mini-mapa de profundidade">
+          <div class="min-w-0 flex-1">
+            <span class="depth-badge" id="depth-badge">Profundidade: aguardando câmera</span>
+            <p class="hint mt-2">Mini-mapa colorido do back-end (/depth_feed): claro = mais perto, escuro = mais longe. Escala apenas aproximada.</p>
+          </div>
+        </div>
+        <p class="hint mb-4">O stream vem do back-end FastAPI (/video_feed). As caixas são detecções YOLOE; a profundidade vem do modelo escolhido no seletor (Depth Anything V2 ou MiDaS).</p>
         <div class="btn-group">
           <button onclick="toggleCamera()" class="secondary">Iniciar Câmera</button>
           <button onclick="pararCamera()" class="danger">Parar Câmera</button>
@@ -935,21 +316,27 @@
 
     <!-- ABA: ALERTAS -->
     <section id="aba-alertas" class="tab-content">
-      <div class="card glass">
-        <div class="card-head">
-          <h3>Alertas do Guia</h3>
+      <div class="card glass reveal p-5 sm:p-6" style="--d: 0">
+        <div class="card-head mb-3 flex flex-wrap items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+            <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
+            Alertas do Guia
+          </h3>
           <button onclick="limparAlertas()" class="ghost small">Limpar</button>
         </div>
-        <p class="hint" style="margin-bottom:12px;">Apenas registro — o guia não fala alertas automaticamente.</p>
+        <p class="hint mb-3">Apenas registro — o guia não fala alertas automaticamente.</p>
         <div class="alert-list" id="log-alertas"><div class="empty-state">Nenhum alerta ainda.</div></div>
       </div>
     </section>
 
     <!-- ABA: LOGS -->
     <section id="aba-logs" class="tab-content">
-      <div class="card glass">
-        <div class="card-head">
-          <h3>Logs do Sistema</h3>
+      <div class="card glass reveal p-5 sm:p-6" style="--d: 0">
+        <div class="card-head mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2.5 font-display text-[0.98rem] font-bold tracking-tight text-ivory">
+            <span class="title-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span>
+            Logs do Sistema
+          </h3>
           <button onclick="limparLogs()" class="ghost small">Limpar</button>
         </div>
         <div class="log" id="log-geral"><div class="empty-state">Sistema inicializado. Aguardando ações.</div></div>
@@ -967,6 +354,7 @@ const PCM_RATE = 24000;
 const CAMERA_FONTE_KEY = "oculos_camera_fonte";
 const CAMERA_ROTACAO_KEY = "oculos_camera_rotacao";
 const DICA_FONTE_CAMERA = "Índice (0 = webcam, 1 = celular via DroidCam/Iriun) ou URL do stream do celular (ex.: http://IP_DO_CELULAR:8080/video). Celular e PC na mesma rede Wi-Fi ou USB.";
+const MOVIMENTO_REDUZIDO = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 let nemotronConectado = false;
 let cameraAtiva = false;
@@ -1051,13 +439,13 @@ function atualizarIndicadorAudio() {
   if (!el) return;
   if (!audioCtx) {
     el.textContent = '🔇 Áudio: clique em "Conectar Nemotron" (ou em qualquer botão) para ativar o som no navegador.';
-    el.style.color = '#c79a5b';
+    el.style.color = 'var(--gold-ink)';
   } else if (audioCtx.state === 'running') {
     el.textContent = '🔊 Áudio: ativo — recebendo voz PCM 24 kHz do Nemotron.';
-    el.style.color = '#c27b50';
+    el.style.color = 'var(--gold-ink)';
   } else {
     el.textContent = '🔇 Áudio bloqueado pelo navegador — clique em qualquer lugar da página para ativar.';
-    el.style.color = '#c79a5b';
+    el.style.color = 'var(--gold-ink)';
   }
 }
 
@@ -1067,7 +455,7 @@ function garantirAudio() {
     const el = document.getElementById('audio-status');
     if (el) {
       el.textContent = '❌ Este navegador não suporta Web Audio API.';
-      el.style.color = '#c04a40';
+      el.style.color = 'var(--danger)';
     }
     return null;
   }
@@ -1161,7 +549,8 @@ function atualizarOrb() {
     estado = nemotronConectado ? 'Pronto' : 'Desconectado';
   }
   const label = document.getElementById('orb-state');
-  if (label) label.textContent = estado;
+  if (label) definirStatus(label, estado);
+  orb.setAttribute('aria-label', 'Guia de voz: ' + estado);
   const pill = document.getElementById('orb-pill');
   if (pill) {
     pill.className = 'pill' + (tocando ? ' speaking' : (micAtivo && !ocupado ? ' listening' : ''));
@@ -1172,8 +561,7 @@ function renderVoz(ativo, pensando) {
   dot('dot-voz', ativo, 'speaking');
   const st = document.getElementById('st-voz');
   if (st) {
-    st.textContent = ativo ? (pensando ? 'Pensando...' : 'Falando...') : 'Pronto';
-    st.style.color = ativo ? '#c79a5b' : '#c27b50';
+    definirStatus(st, ativo ? (pensando ? 'Pensando...' : 'Falando...') : 'Pronto', ativo ? 'var(--gold-ink)' : 'var(--muted)');
   }
   atualizarOrb();
 }
@@ -1295,10 +683,10 @@ function atualizarStatusWs() {
   if (!el) return;
   if (wsConectado) {
     el.textContent = 'Canal de áudio (WebSocket): conectado ao back-end.';
-    el.style.color = '#c27b50';
+    el.style.color = 'var(--gold-ink)';
   } else {
     el.textContent = 'Canal de áudio (WebSocket): desconectado — reconectando...';
-    el.style.color = '#c79a5b';
+    el.style.color = 'var(--gold-ink)';
   }
 }
 
@@ -1365,25 +753,25 @@ function atualizarUiMicrofone() {
     micStatusEl.className = 'mic-status active';
     if (!asrPronto) {
       micTextoEl.textContent = "Microfone ativo — carregando o reconhecimento de voz local...";
-      micTextoEl.style.color = "#c79a5b";
+      micTextoEl.style.color = "var(--gold-ink)";
     } else if (reconhecimentoPausadoPorFala || guiaOcupado()) {
       micTextoEl.textContent = "Microfone ativo (foco na voz) — pausado enquanto o guia fala; volta a ouvir em seguida";
-      micTextoEl.style.color = "#c79a5b";
+      micTextoEl.style.color = "var(--gold-ink)";
     } else if (micAguardandoTranscricao) {
       micTextoEl.textContent = "Microfone ativo — reconhecendo a fala...";
-      micTextoEl.style.color = "#c79a5b";
+      micTextoEl.style.color = "var(--gold-ink)";
     } else if (reconhecimentoRodando) {
       micTextoEl.textContent = "Microfone sempre ativo (foco na voz) — pode falar a qualquer momento (clique para desligar)";
-      micTextoEl.style.color = "#cf8d7b";
+      micTextoEl.style.color = "var(--gold-ink)";
     } else {
       micTextoEl.textContent = "Microfone ativo — abrindo o microfone...";
-      micTextoEl.style.color = "#c79a5b";
+      micTextoEl.style.color = "var(--gold-ink)";
     }
   } else {
     micBtn.classList.remove('recording');
     micStatusEl.className = 'mic-status';
     micTextoEl.textContent = "Microfone desligado — clique para ativar (foco na voz e ruído reduzido)";
-    micTextoEl.style.color = "#a8827a";
+    micTextoEl.style.color = "var(--muted)";
   }
   atualizarOrb();
 }
@@ -1490,7 +878,7 @@ function conectarMicWs() {
       if (msg.status === 'erro') {
         if (micTextoEl) {
           micTextoEl.textContent = "Reconhecimento de voz local indisponível — use o texto.";
-          micTextoEl.style.color = "#c04a40";
+          micTextoEl.style.color = "var(--danger)";
         }
       } else {
         atualizarUiMicrofone();
@@ -1580,11 +968,11 @@ async function iniciarCapturaMicrofone() {
     atualizarUiMicrofone();
     if (nome === 'NotAllowedError' || nome === 'SecurityError') {
       micTextoEl.textContent = "Permissão de microfone negada pelo navegador.";
-      micTextoEl.style.color = "#c04a40";
+      micTextoEl.style.color = "var(--danger)";
       toast("Permissão de microfone negada pelo navegador.", "err");
     } else {
       micTextoEl.textContent = "Não foi possível abrir o microfone: " + (e && e.message ? e.message : nome);
-      micTextoEl.style.color = "#c04a40";
+      micTextoEl.style.color = "var(--danger)";
       toast("Falha ao abrir o microfone.", "err");
     }
     return;
@@ -1610,7 +998,7 @@ async function iniciarCapturaMicrofone() {
   micFiltroPassaBaixa.type = 'lowpass';
   micFiltroPassaBaixa.frequency.value = 7600;
   micFiltroPassaBaixa.Q.value = 0.707;
-  micProcessor = micCtx.createScriptProcessor(4096, 1, 1);
+  micProcessor = micCtx.createScriptProcessor(2048, 1, 1);
   micGanhoSilencioso = micCtx.createGain();
   micGanhoSilencioso.gain.value = 0;
   micProcessor.onaudioprocess = processarAudioMicrofone;
@@ -1651,7 +1039,7 @@ function processarAudioMicrofone(evento) {
 
   if (!micFalaDetectada) {
     micPreRoll.push(b64);
-    if (micPreRoll.length > 6) micPreRoll.shift();
+    if (micPreRoll.length > 8) micPreRoll.shift();
     if (falaAgora) {
       micFramesAcima += 1;
     } else {
@@ -1666,7 +1054,7 @@ function processarAudioMicrofone(evento) {
       for (const chunk of micPreRoll) enviarMicWs({ type: 'audio', audio: chunk });
       micPreRoll = [];
       micTextoEl.textContent = "Ouvindo...";
-      micTextoEl.style.color = "#cf8d7b";
+      micTextoEl.style.color = "var(--gold-ink)";
     }
     return;
   }
@@ -1678,8 +1066,8 @@ function processarAudioMicrofone(evento) {
   } else {
     micSilencioMs += duracaoMs;
   }
-  // Fim da fala: ~0,8 s de silêncio ou limite de 15 s.
-  if (micSilencioMs >= 800 || micDuracaoMs >= 15000) {
+  // Fim da fala: ~0,65 s de silêncio ou limite de 15 s.
+  if (micSilencioMs >= 650 || micDuracaoMs >= 15000) {
     finalizarFalaMicrofone();
   }
 }
@@ -1691,7 +1079,7 @@ function finalizarFalaMicrofone() {
   if (!enviou) return;
   micAguardandoTranscricao = true;
   micTextoEl.textContent = "Reconhecendo a fala...";
-  micTextoEl.style.color = "#c79a5b";
+  micTextoEl.style.color = "var(--gold-ink)";
   atualizarUiMicrofone();
 }
 
@@ -1706,7 +1094,7 @@ function aoTranscreverFala(texto) {
     resetarVadMicrofone();
     if (!reconhecimentoPausadoPorFala && !guiaOcupado()) {
       micTextoEl.textContent = "Microfone sempre ativo — não entendi, pode repetir?";
-      micTextoEl.style.color = "#cf8d7b";
+      micTextoEl.style.color = "var(--gold-ink)";
     }
     return;
   }
@@ -1715,7 +1103,7 @@ function aoTranscreverFala(texto) {
     return;
   }
   micTextoEl.textContent = "Você disse: " + limpo;
-  micTextoEl.style.color = "#cf8d7b";
+  micTextoEl.style.color = "var(--gold-ink)";
   enviarTextoParaGuia(limpo);
 }
 
@@ -1789,12 +1177,51 @@ const TITULOS_ABA = {
 
 function abrirAba(nome, btn) {
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => {
+    b.classList.remove('active');
+    b.removeAttribute('aria-current');
+  });
   const tab = document.getElementById('aba-' + nome);
   if (tab) tab.classList.add('active');
-  if (btn) btn.classList.add('active');
+  const alvo = btn || document.querySelector('.tab-btn[data-tab="' + nome + '"]');
+  if (alvo) {
+    alvo.classList.add('active');
+    alvo.setAttribute('aria-current', 'page');
+  }
   const titulo = document.getElementById('page-title');
-  if (titulo) titulo.textContent = TITULOS_ABA[nome] || 'Centro de Comando';
+  if (titulo) {
+    titulo.textContent = TITULOS_ABA[nome] || 'Centro de Comando';
+    if (!MOVIMENTO_REDUZIDO) {
+      titulo.classList.remove('titulo-pop');
+      void titulo.offsetWidth;
+      titulo.classList.add('titulo-pop');
+    }
+  }
+  posicionarIndicadorNav(alvo);
+}
+
+function posicionarIndicadorNav(btn) {
+  const ind = document.getElementById('nav-indicator');
+  if (!ind || !btn) return;
+  if (window.matchMedia('(max-width: 1023px)').matches) {
+    ind.style.opacity = '0';
+    return;
+  }
+  ind.style.opacity = '1';
+  ind.style.transform = 'translateY(' + btn.offsetTop + 'px)';
+  ind.style.height = btn.offsetHeight + 'px';
+}
+
+function definirStatus(el, texto, cor) {
+  if (!el) return;
+  const mudou = el.textContent !== texto;
+  if (mudou) el.textContent = texto;
+  if (cor) el.style.color = cor;
+  if (mudou && !MOVIMENTO_REDUZIDO) {
+    el.classList.remove('status-pop');
+    void el.offsetWidth;
+    el.classList.add('status-pop');
+  }
 }
 
 function dot(id, ligado, tipo = 'on') {
@@ -1843,13 +1270,11 @@ async function carregarStatus() {
 
   dot('dot-nemotron', nemotronConectado);
   const stNem = document.getElementById('st-nemotron');
-  stNem.textContent = nemotronConectado ? 'Conectado' : 'Desconectado';
-  stNem.style.color = nemotronConectado ? '#c27b50' : '#a8827a';
+  definirStatus(stNem, nemotronConectado ? 'Conectado' : 'Desconectado', nemotronConectado ? 'var(--gold-ink)' : 'var(--muted)');
 
   dot('dot-camera', cameraAtiva);
   const stCam = document.getElementById('st-camera');
-  stCam.textContent = cameraAtiva ? 'Ativa' : 'Desligada';
-  stCam.style.color = cameraAtiva ? '#c27b50' : '#a8827a';
+  definirStatus(stCam, cameraAtiva ? 'Ativa' : 'Desligada', cameraAtiva ? 'var(--gold-ink)' : 'var(--muted)');
 
   // Pessoas no ambiente (contagem aproximada da detecção automática).
   const amb = s.ambiente || {};
@@ -1859,26 +1284,23 @@ async function carregarStatus() {
   dot('dot-pessoas', cameraAtiva && ambienteAtualizado && pessoasDetectadas > 0);
   if (stPessoas) {
     if (!cameraAtiva) {
-      stPessoas.textContent = 'Câmera desligada';
-      stPessoas.style.color = '#a8827a';
+      definirStatus(stPessoas, 'Câmera desligada', 'var(--muted)');
     } else if (!ambienteAtualizado) {
-      stPessoas.textContent = 'Sem imagens novas';
-      stPessoas.style.color = '#a8827a';
+      definirStatus(stPessoas, 'Sem imagens novas', 'var(--muted)');
     } else if (pessoasDetectadas <= 0) {
-      stPessoas.textContent = 'Nenhuma detectada';
-      stPessoas.style.color = '#a8827a';
+      definirStatus(stPessoas, 'Nenhuma detectada', 'var(--muted)');
     } else {
-      stPessoas.textContent = pessoasDetectadas === 1
+      const textoPessoas = pessoasDetectadas === 1
         ? '1 pessoa detectada'
         : pessoasDetectadas + ' pessoas detectadas';
-      stPessoas.style.color = '#c27b50';
+      definirStatus(stPessoas, textoPessoas, 'var(--gold-ink)');
     }
   }
 
   const camPill = document.getElementById('cam-pill');
   if (camPill) {
-    camPill.textContent = cameraAtiva ? 'ao vivo' : 'parada';
     camPill.className = 'pill' + (cameraAtiva ? ' live' : '');
+    definirStatus(camPill, cameraAtiva ? 'ao vivo' : 'parada');
   }
 
   atualizarEstadoVozUi();
@@ -1939,11 +1361,9 @@ async function carregarStatus() {
   if (dotDepth) dotDepth.className = 'dot ' + (cameraAtiva && modeloDepth ? 'on' : 'off');
   if (stDepth) {
     if (cameraAtiva && modeloDepth) {
-      stDepth.textContent = (infoDepth ? infoDepth.curto : modeloDepth) + (prof.fallback ? ' (fallback)' : '');
-      stDepth.style.color = metricoDepth ? '#d8b078' : '#c27b50';
+      definirStatus(stDepth, (infoDepth ? infoDepth.curto : modeloDepth) + (prof.fallback ? ' (fallback)' : ''), 'var(--gold-ink)');
     } else {
-      stDepth.textContent = cameraAtiva ? 'Carregando...' : 'Desligada';
-      stDepth.style.color = '#a8827a';
+      definirStatus(stDepth, cameraAtiva ? 'Carregando...' : 'Desligada', 'var(--muted)');
     }
   }
   if (badgeDepth) {
@@ -2096,27 +1516,31 @@ document.getElementById('txt-falar').addEventListener('keypress', (e) => { if (e
 async function carregarAlertas() {
   const r = await fetchApi('/alertas');
   const container = document.getElementById('log-alertas');
-  if (!container) return;
-  if (r.ok && r.alertas && r.alertas.length) {
-    const itens = r.alertas.slice().reverse().map(a => {
+  if (!container || !r || r.erro) return;
+  let html;
+  if (r.alertas && r.alertas.length) {
+    html = r.alertas.slice().reverse().map(a => {
       const s = String(a);
       const m = s.match(/^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$/);
       const hora = m ? m[1] : '';
       const texto = m ? m[2] : s;
       return '<div class="alert-card"><span class="alert-time">' + escaparHtml(hora) + '</span><span class="alert-text">' + escaparHtml(texto) + '</span></div>';
     }).join('');
-    container.innerHTML = itens;
   } else {
-    container.innerHTML = '<div class="empty-state">Nenhum alerta ainda.</div>';
+    html = '<div class="empty-state">Nenhum alerta ainda.</div>';
   }
+  if (container._ultimoHtml === html) return;
+  container._ultimoHtml = html;
+  container.innerHTML = html;
 }
 
 async function carregarLogs() {
   const r = await fetchApi('/logs');
   const container = document.getElementById('log-geral');
-  if (!container) return;
-  if (r.ok && r.logs && r.logs.length) {
-    const itens = r.logs.slice().reverse().map(l => {
+  if (!container || !r || r.erro) return;
+  let html;
+  if (r.logs && r.logs.length) {
+    html = r.logs.slice().reverse().map(l => {
       const s = String(l);
       const m = s.match(/^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$/);
       if (m) {
@@ -2124,10 +1548,12 @@ async function carregarLogs() {
       }
       return '<div class="entry">' + escaparHtml(s) + '</div>';
     }).join('');
-    container.innerHTML = itens;
   } else {
-    container.innerHTML = '<div class="empty-state">Sem logs.</div>';
+    html = '<div class="empty-state">Sem logs.</div>';
   }
+  if (container._ultimoHtml === html) return;
+  container._ultimoHtml = html;
+  container.innerHTML = html;
 }
 
 function limparAlertas() {
@@ -2147,6 +1573,87 @@ function iniciarPolling() {
   intervaloStatus = setInterval(carregarStatus, 3000);
   intervaloAlertas = setInterval(carregarAlertas, 3000);
   intervaloLogs = setInterval(carregarLogs, 5000);
+}
+
+// ============================================================
+// Animações e realces visuais (Tailwind + JS)
+// ============================================================
+const MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+function atualizarRelogio() {
+  const el = document.getElementById('relogio');
+  if (!el) return;
+  const agora = new Date();
+  const dia = String(agora.getDate()).padStart(2, '0');
+  const mes = MESES_CURTOS[agora.getMonth()];
+  const hora = String(agora.getHours()).padStart(2, '0') + ':' + String(agora.getMinutes()).padStart(2, '0');
+  el.textContent = dia + ' ' + mes + ' • ' + hora;
+}
+
+function criarParticulas() {
+  const box = document.getElementById('bg-particles');
+  if (!box || MOVIMENTO_REDUZIDO) return;
+  for (let i = 0; i < 18; i++) {
+    const p = document.createElement('span');
+    p.className = 'particula';
+    const tamanho = 4 + Math.random() * 9;
+    p.style.left = (Math.random() * 100).toFixed(1) + '%';
+    p.style.width = tamanho.toFixed(1) + 'px';
+    p.style.height = tamanho.toFixed(1) + 'px';
+    p.style.setProperty('--dur', (13 + Math.random() * 14).toFixed(1) + 's');
+    p.style.setProperty('--delay', (-Math.random() * 24).toFixed(1) + 's');
+    p.style.setProperty('--drift', (Math.random() * 140 - 70).toFixed(0) + 'px');
+    p.style.setProperty('--op', (0.25 + Math.random() * 0.45).toFixed(2));
+    box.appendChild(p);
+  }
+}
+
+function ativarSpotlight() {
+  if (MOVIMENTO_REDUZIDO) return;
+  document.querySelectorAll('.glass').forEach((card) => {
+    card.addEventListener('pointermove', (e) => {
+      const r = card.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      card.style.setProperty('--mx', (((e.clientX - r.left) / r.width) * 100).toFixed(1) + '%');
+      card.style.setProperty('--my', (((e.clientY - r.top) / r.height) * 100).toFixed(1) + '%');
+    });
+  });
+}
+
+function ativarRipple() {
+  if (MOVIMENTO_REDUZIDO) return;
+  document.addEventListener('pointerdown', (e) => {
+    const alvo = e.target && e.target.closest
+      ? e.target.closest('.btn-primary, .secondary, .ghost, .danger, .suggestion, .tab-btn, .mic-btn')
+      : null;
+    if (!alvo || alvo.disabled) return;
+    const r = alvo.getBoundingClientRect();
+    const tam = Math.max(r.width, r.height) * 1.7;
+    const onda = document.createElement('span');
+    onda.className = 'ripple';
+    onda.style.width = onda.style.height = tam + 'px';
+    onda.style.left = (e.clientX - r.left - tam / 2) + 'px';
+    onda.style.top = (e.clientY - r.top - tam / 2) + 'px';
+    alvo.appendChild(onda);
+    onda.addEventListener('animationend', () => onda.remove(), { once: true });
+    setTimeout(() => { if (onda.isConnected) onda.remove(); }, 900);
+  });
+}
+
+function iniciarAnimacoesVisuais() {
+  criarParticulas();
+  ativarSpotlight();
+  ativarRipple();
+  atualizarRelogio();
+  setInterval(atualizarRelogio, 15000);
+  const reposicionar = () => {
+    const atual = document.querySelector('.tab-btn.active');
+    if (atual) posicionarIndicadorNav(atual);
+  };
+  reposicionar();
+  requestAnimationFrame(reposicionar);
+  window.addEventListener('load', reposicionar);
+  window.addEventListener('resize', reposicionar);
 }
 
 // Qualquer clique na página retoma o AudioContext se o navegador tiver bloqueado.
@@ -2179,6 +1686,7 @@ document.addEventListener('keydown', () => {
   sel.addEventListener('change', alterarRotacaoCamera);
 })();
 
+iniciarAnimacoesVisuais();
 atualizarIndicadorAudio();
 atualizarStatusWs();
 atualizarOrb();

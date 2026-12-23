@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="bannerTitle bannerDesc">
+  <title id="bannerTitle">Óculos Assistivos</title>
+  <desc id="bannerDesc">Banner do projeto Óculos Assistivos: percepção espacial e voz em português, com ilustração de óculos inteligentes, leitura de zonas, linha de varredura animada e ondas de voz.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07070B"/>
+      <stop offset="0.55" stop-color="#0D0C14"/>
+      <stop offset="1" stop-color="#12101A"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#C79A36" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#8A6426" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="haloSmall" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#F5D77A" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#F5D77A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F7DC8E"/>
+      <stop offset="0.5" stop-color="#D4AF37"/>
+      <stop offset="1" stop-color="#9A792B"/>
+    </linearGradient>
+    <linearGradient id="lens" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#171624"/>
+      <stop offset="1" stop-color="#090910"/>
+    </linearGradient>
+    <linearGradient id="scan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFE9B0" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#FFE9B0" stop-opacity="0.75"/>
+      <stop offset="0.5" stop-color="#FFF4CF" stop-opacity="1"/>
+      <stop offset="0.8" stop-color="#FFE9B0" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#FFE9B0" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="barGold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF0BE"/>
+      <stop offset="1" stop-color="#C99D39"/>
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect width="1200" height="300" rx="28"/>
+    </clipPath>
+    <clipPath id="lensesClip">
+      <rect x="842" y="104" width="112" height="92" rx="34"/>
+      <rect x="966" y="104" width="112" height="92" rx="34"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)" font-family="'Segoe UI', 'Inter', Arial, sans-serif">
+    <!-- background -->
+    <rect width="1200" height="300" fill="url(#bg)"/>
+    <circle cx="985" cy="145" r="260" fill="url(#halo)"/>
+    <circle cx="115" cy="280" r="230" fill="url(#haloSmall)" opacity="0.55"/>
+    <path d="M0 1 H1200" stroke="#D4AF37" stroke-opacity="0.28"/>
+    <path d="M0 299 H1200" stroke="#D4AF37" stroke-opacity="0.18"/>
+
+    <!-- left copy -->
+    <text x="64" y="61" fill="#D9B657" font-size="12.5" font-weight="700" letter-spacing="2.7">PERCEPÇÃO ESPACIAL • VOZ EM PORTUGUÊS</text>
+    <text x="62" y="143" font-size="65" font-weight="700" fill="#F7F1E3">Óculos <tspan fill="#F5D77A">Assistivos</tspan></text>
+    <text x="64" y="187" fill="#C9C0AD" font-size="21">Enxergar o espaço. Ouvir o caminho.</text>
+
+    <!-- feature pills -->
+    <g font-size="12.5" font-weight="600">
+      <rect x="64" y="218" width="108" height="34" rx="17" fill="#12111A" stroke="#5C4A25"/>
+      <circle cx="82" cy="235" r="3.2" fill="#F5D77A"/>
+      <text x="92" y="239.5" fill="#EFE6D2">100% local</text>
+
+      <rect x="184" y="218" width="116" height="34" rx="17" fill="#12111A" stroke="#5C4A25"/>
+      <circle cx="202" cy="235" r="3.2" fill="#F5D77A"/>
+      <text x="212" y="239.5" fill="#EFE6D2">tempo real</text>
+
+      <rect x="312" y="218" width="78" height="34" rx="17" fill="#12111A" stroke="#5C4A25"/>
+      <text x="351" y="239.5" fill="#EFE6D2" text-anchor="middle">pt-BR</text>
+    </g>
+
+    <!-- illustration -->
+    <g>
+      <!-- orbit rings -->
+      <circle cx="960" cy="150" r="138" fill="none" stroke="#D4AF37" stroke-opacity="0.16" stroke-width="1.2"/>
+      <circle cx="960" cy="150" r="124" fill="none" stroke="#D4AF37" stroke-opacity="0.42" stroke-width="1.3" stroke-dasharray="3 11">
+        <animateTransform attributeName="transform" type="rotate" from="0 960 150" to="360 960 150" dur="28s" repeatCount="indefinite"/>
+      </circle>
+      <circle cx="960" cy="150" r="150" fill="none" stroke="#F5D77A" stroke-opacity="0.10" stroke-width="1" stroke-dasharray="1 7"/>
+
+      <!-- lenses -->
+      <rect x="842" y="104" width="112" height="92" rx="34" fill="url(#lens)"/>
+      <rect x="966" y="104" width="112" height="92" rx="34" fill="url(#lens)"/>
+
+      <!-- scene inside the lenses -->
+      <g clip-path="url(#lensesClip)">
+        <!-- perspective hints -->
+        <path d="M898 198 L876 104 M898 198 L898 104 M898 198 L920 104" stroke="#F5D77A" stroke-opacity="0.20" stroke-width="1.2"/>
+        <path d="M842 178 H1080" stroke="#F5D77A" stroke-opacity="0.14" stroke-width="1"/>
+        <path d="M842 192 H1080" stroke="#F5D77A" stroke-opacity="0.10" stroke-width="1"/>
+
+        <!-- small detection inside right lens -->
+        <g>
+          <polygon points="1004,165 1017,155 1047,155 1034,165" fill="#604222" stroke="#F5D77A" stroke-width="1.5"/>
+          <polygon points="1034,165 1047,155 1047,184 1034,194" fill="#3B2817" stroke="#F5D77A" stroke-width="1.5"/>
+          <rect x="1004" y="165" width="30" height="29" fill="#4A331D" stroke="#F5D77A" stroke-width="1.5"/>
+          <rect x="998" y="149" width="58" height="52" rx="3" fill="none" stroke="#FFA68A" stroke-width="2"/>
+          <circle cx="1060" cy="152" r="3.5" fill="#FFA68A">
+            <animate attributeName="opacity" values="0.35;1;0.35" dur="1.4s" repeatCount="indefinite"/>
+          </circle>
+        </g>
+
+        <!-- glints -->
+        <path d="M868 136 L890 114" stroke="#FFF5D6" stroke-opacity="0.5" stroke-width="4" stroke-linecap="round"/>
+        <path d="M992 136 L1014 114" stroke="#FFF5D6" stroke-opacity="0.4" stroke-width="4" stroke-linecap="round"/>
+
+        <!-- animated scan line -->
+        <rect x="838" y="104" width="246" height="3" fill="url(#scan)">
+          <animateTransform attributeName="transform" type="translate" values="0 0; 0 86; 0 0" dur="4.6s" repeatCount="indefinite"/>
+        </rect>
+      </g>
+
+      <!-- frames -->
+      <rect x="842" y="104" width="112" height="92" rx="34" fill="none" stroke="url(#goldStroke)" stroke-width="6"/>
+      <rect x="966" y="104" width="112" height="92" rx="34" fill="none" stroke="url(#goldStroke)" stroke-width="6"/>
+      <path d="M952 132 C956 119 964 119 968 132" fill="none" stroke="url(#goldStroke)" stroke-width="6.5" stroke-linecap="round"/>
+      <path d="M842 130 L800 121 Q788 119 786 108" fill="none" stroke="url(#goldStroke)" stroke-width="6.5" stroke-linecap="round"/>
+      <path d="M1078 130 L1120 121 Q1132 119 1134 108" fill="none" stroke="url(#goldStroke)" stroke-width="6.5" stroke-linecap="round"/>
+
+      <!-- voice bars -->
+      <g fill="url(#barGold)">
+        <rect x="876" y="240" width="5" height="10" rx="2.5"><animate attributeName="height" values="8;22;8" dur="1.3s" begin="0s" repeatCount="indefinite"/><animate attributeName="y" values="244;230;244" dur="1.3s" begin="0s" repeatCount="indefinite"/></rect>
+        <rect x="887" y="234" width="5" height="16" rx="2.5"><animate attributeName="height" values="12;30;12" dur="1.1s" begin="0.1s" repeatCount="indefinite"/><animate attributeName="y" values="242;224;242" dur="1.1s" begin="0.1s" repeatCount="indefinite"/></rect>
+        <rect x="898" y="228" width="5" height="22" rx="2.5"><animate attributeName="height" values="10;34;10" dur="1.25s" begin="0.2s" repeatCount="indefinite"/><animate attributeName="y" values="244;220;244" dur="1.25s" begin="0.2s" repeatCount="indefinite"/></rect>
+        <rect x="909" y="234" width="5" height="16" rx="2.5"><animate attributeName="height" values="8;28;8" dur="1.05s" begin="0.3s" repeatCount="indefinite"/><animate attributeName="y" values="246;226;246" dur="1.05s" begin="0.3s" repeatCount="indefinite"/></rect>
+        <rect x="920" y="226" width="5" height="24" rx="2.5"><animate attributeName="height" values="10;36;10" dur="1.2s" begin="0.15s" repeatCount="indefinite"/><animate attributeName="y" values="246;220;246" dur="1.2s" begin="0.15s" repeatCount="indefinite"/></rect>
+        <rect x="931" y="232" width="5" height="18" rx="2.5"><animate attributeName="height" values="8;30;8" dur="1.35s" begin="0.35s" repeatCount="indefinite"/><animate attributeName="y" values="246;224;246" dur="1.35s" begin="0.35s" repeatCount="indefinite"/></rect>
+        <rect x="942" y="224" width="5" height="26" rx="2.5"><animate attributeName="height" values="12;38;12" dur="1.15s" begin="0.05s" repeatCount="indefinite"/><animate attributeName="y" values="250;224;250" dur="1.15s" begin="0.05s" repeatCount="indefinite"/></rect>
+        <rect x="953" y="230" width="5" height="20" rx="2.5"><animate attributeName="height" values="8;32;8" dur="1.28s" begin="0.25s" repeatCount="indefinite"/><animate attributeName="y" values="248;224;248" dur="1.28s" begin="0.25s" repeatCount="indefinite"/></rect>
+        <rect x="964" y="224" width="5" height="26" rx="2.5"><animate attributeName="height" values="12;36;12" dur="1.08s" begin="0.12s" repeatCount="indefinite"/><animate attributeName="y" values="250;226;250" dur="1.08s" begin="0.12s" repeatCount="indefinite"/></rect>
+        <rect x="975" y="232" width="5" height="18" rx="2.5"><animate attributeName="height" values="8;30;8" dur="1.32s" begin="0.3s" repeatCount="indefinite"/><animate attributeName="y" values="246;224;246" dur="1.32s" begin="0.3s" repeatCount="indefinite"/></rect>
+        <rect x="986" y="226" width="5" height="24" rx="2.5"><animate attributeName="height" values="10;34;10" dur="1.18s" begin="0.18s" repeatCount="indefinite"/><animate attributeName="y" values="248;222;248" dur="1.18s" begin="0.18s" repeatCount="indefinite"/></rect>
+        <rect x="997" y="232" width="5" height="18" rx="2.5"><animate attributeName="height" values="8;28;8" dur="1.26s" begin="0.4s" repeatCount="indefinite"/><animate attributeName="y" values="246;226;246" dur="1.26s" begin="0.4s" repeatCount="indefinite"/></rect>
+        <rect x="1008" y="228" width="5" height="22" rx="2.5"><animate attributeName="height" values="10;32;10" dur="1.14s" begin="0.08s" repeatCount="indefinite"/><animate attributeName="y" values="246;224;246" dur="1.14s" begin="0.08s" repeatCount="indefinite"/></rect>
+        <rect x="1019" y="236" width="5" height="14" rx="2.5"><animate attributeName="height" values="8;24;8" dur="1.3s" begin="0.22s" repeatCount="indefinite"/><animate attributeName="y" values="244;228;244" dur="1.3s" begin="0.22s" repeatCount="indefinite"/></rect>
+        <rect x="1030" y="232" width="5" height="18" rx="2.5"><animate attributeName="height" values="8;20;8" dur="1.36s" begin="0.32s" repeatCount="indefinite"/><animate attributeName="y" values="244;232;244" dur="1.36s" begin="0.32s" repeatCount="indefinite"/></rect>
+        <rect x="1041" y="238" width="5" height="12" rx="2.5"><animate attributeName="height" values="6;16;6" dur="1.22s" begin="0.16s" repeatCount="indefinite"/><animate attributeName="y" values="242;232;242" dur="1.22s" begin="0.16s" repeatCount="indefinite"/></rect>
+      </g>
+      <text x="960" y="281" text-anchor="middle" fill="#BCA467" font-size="10.5" font-weight="600" letter-spacing="2.4">VOZ CURTA • FOCO NO CAMINHO</text>
+    </g>
+  </g>
+</svg>

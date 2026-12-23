@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from typing import Optional
 
@@ -46,6 +47,8 @@ class NemotronAgenteVoz:
         prompt_key: str = "guiado_ptbr",
         voice_id: str = "Magpie-Multilingual.pt-BR.Female",
         tts_language: str = "pt-BR",
+        max_output_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
     ) -> None:
         self.repo_path = NEMOTRON_REPO_PATH
         self.pipeline_mode = pipeline_mode
@@ -53,6 +56,22 @@ class NemotronAgenteVoz:
         self.voice_id = voice_id
         self.tts_language = tts_language
         self.base_url = base_url
+        if max_output_tokens is None:
+            try:
+                max_output_tokens = int(
+                    os.environ.get("OCULOS_NEMOTRON_MAX_TOKENS", "120")
+                )
+            except (TypeError, ValueError):
+                max_output_tokens = 120
+        if temperature is None:
+            try:
+                temperature = float(
+                    os.environ.get("OCULOS_NEMOTRON_TEMPERATURE", "0.2")
+                )
+            except (TypeError, ValueError):
+                temperature = 0.2
+        self.max_output_tokens = max(1, int(max_output_tokens))
+        self.temperature = float(temperature)
         self._cliente: Optional[NemotronRealtimeClient] = None
         self._event_cb = None
         self.conectado = False
@@ -96,6 +115,8 @@ class NemotronAgenteVoz:
                 prompt_key=self.prompt_key,
                 voice_id=self.voice_id,
                 tts_language=self.tts_language,
+                max_output_tokens=self.max_output_tokens,
+                temperature=self.temperature,
             )
             # Registra o callback ANTES de conectar, para não perder a saudação
             # inicial (welcome) nem os primeiros deltas de áudio.
